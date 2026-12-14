@@ -1,0 +1,128 @@
+import pytest
+from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+from nonebot_plugin_strategy_router.events.messages import capture
+from nonebot_plugin_strategy_router.events.persistence import decode, encode
+
+
+async def test_preserve_and_restore(make, event, bot):
+    seen = []
+
+    async def handle(message, *, ctx):
+        seen.append((message, ctx))
+        return "ok"
+
+    r = make(({"route_id": "files", "accepts": ["text", "file", "image", "custom"]}, handle))
+    raw = Message(
+        [
+            MessageSegment.text("  compare\n"),
+            MessageSegment.at(42),
+            MessageSegment("file", {"name": "secret", "url": "https://example.invalid/a"}),
+            MessageSegment.text(" two tables "),
+            MessageSegment("file", {"name": "secret", "id": "private"}),
+            MessageSegment("custom", {"opaque": "secret"}),
+        ]
+    )
+    e = event(raw)
+    result = await r.dispatch(bot, e)
+    assert result.status == "done"
+    assert seen[0][0] is e.message and e.message == raw
+    assert [a.index for a in seen[0][1].attachments] == [2, 4, 5]
+    assert "secret" not in str(r.provider.calls)
+    payload = encode(bot, e, capture(e), True)
+    assert decode(bot, payload).message == raw
+    assert not encode(bot, e, capture(e), False)
+
+
+async def test_file_before_question(make, event, bot):
+    seen = []
+
+    async def handle(message, *, ctx):
+        seen.append((message, ctx))
+        return "ok"
+
+    r = make(({"route_id": "files", "accepts": ["text", "file"]}, handle))
+    file = event(Message([MessageSegment("file", {"name": "secret"})]))
+    assert (await r.dispatch(bot, file)).status == "clarify"
+    follow = event("please analyze")
+    assert (await r.dispatch(bot, follow)).status == "done"
+    assert seen[0][0] is follow.message and seen[0][1].attachments[0].previous
+    assert seen[0][1].attachments[0].segment is file.message[0]
+
+
+async def test_local_only_file_does_not_offer_classification(make, bot, event):
+    async def handle(message):
+        raise AssertionError
+
+    router = make(({"route_id": "local", "accepts": ["file"], "context_scope": "local"}, handle))
+    e = event(Message([MessageSegment("file", {"name": "file"})]))
+    assert (await router.dispatch(bot, e)).status == "incompatible"
+    assert not router.provider.calls
+
+
+def test_stored_event_boundaries(bot, event):
+    e = event()
+    data = encode(bot, e, capture(e), True)
+    assert decode(bot, data).message == e.message
+    for override in (
+        {"module": "os"},
+        {"module": None},
+        {"model": []},
+        {"event": None},
+        {"adapter": "other"},
+        {"bot": "unknown"},
+        {"model": "Message"},
+    ):
+        with pytest.raises(ValueError):
+            decode(bot, {**data, **override})
+    assert encode(object(), e, capture(e), True) is None
+
+
+def test_legacy_event_uses_adapter_model(bot, event):
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Adapter, Bot
+
+    live = Bot(nonebot.get_adapter(Adapter), bot.self_id)
+    e = event()
+    data = {"group": False, "bot": bot.self_id, "event": e.model_dump(mode="json")}
+    assert decode(live, data).get_message() == e.message
+    assert decode(live, {**data, "codec": "onebot_v11"}).get_message() == e.message
+
+
+def test_non_adapter_models_are_not_loaded(bot, event):
+    e = event()
+
+    class UnrelatedEvent(type(e)):
+        pass
+
+    foreign = UnrelatedEvent.model_validate(e.model_dump())
+    assert encode(bot, foreign, capture(foreign), True) is None
+
+
+def test_second_adapter_without_platform_codec():
+    from types import SimpleNamespace
+
+    from nonebot.adapters.onebot.v12 import Bot, Message, PrivateMessageEvent
+
+    bot = Bot(SimpleNamespace(get_name=lambda: "OneBot V12"), "42", "test", "test")
+    e = PrivateMessageEvent.model_validate(
+        {
+            "id": "event-1",
+            "time": 123456,
+            "type": "message",
+            "detail_type": "private",
+            "sub_type": "friend",
+            "self": {"platform": "test", "user_id": "42"},
+            "message_id": "test-1",
+            "message": Message("weather"),
+            "original_message": Message("weather"),
+            "alt_message": "weather",
+            "user_id": "101",
+            "to_me": True,
+        }
+    )
+    data = encode(bot, e, capture(e), True)
+    assert data is not None
+    restored = decode(bot, data)
+    assert type(restored) is PrivateMessageEvent
+    assert restored.get_message() == e.get_message()

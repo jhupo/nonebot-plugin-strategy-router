@@ -1,0 +1,7 @@
+{
+  "name": "nonebot_plugin_strategy_router",
+  "require": [
+    "strategy_router"
+  ],
+  "frozen": []
+}

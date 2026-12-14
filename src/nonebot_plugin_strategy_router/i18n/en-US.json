@@ -1,0 +1,88 @@
+{
+  "$schema": ".lang.schema.json",
+  "strategy_router": {
+    "plugin": {
+      "name": "Strategy Router",
+      "description": "Route authorized requests and pass native events to the selected handler.",
+      "usage": "Send your request directly. Task controls: {command} status | tasks | new | resume <ID> | cancel | forget"
+    },
+    "permission": {
+      "use": "Use the strategy router",
+      "manage": "Manage the strategy router",
+      "expired": "Your permission is no longer valid."
+    },
+    "prompt": {
+      "busy": "Too many requests await confirmation. Try again later.",
+      "unavailable": "The original message is unavailable. Please send it again.",
+      "forget_command": "Delete tasks, history and pending replies? Use {command} forget yes or {command} forget no.",
+      "forget": "Delete tasks, history and pending replies in this conversation? Reply yes or no.",
+      "expired": "The confirmation expired. Send the original request again.",
+      "early": "Please reply after you receive the confirmation prompt.",
+      "declined": "Request declined. Your task has not changed.",
+      "retry": "Choose an option from the previous prompt or reply no.",
+      "changed": "The options have changed. Send your original request again.",
+      "choose": "Choose a number:",
+      "continue": "Continue",
+      "create": "Start",
+      "switch": "Pause this task and switch to {route}?",
+      "reroute": "Pause the current task and reroute your previous request?"
+    },
+    "route": {
+      "unavailable": "The route is unavailable or incompatible. Start a new task.",
+      "denied": "You do not have permission to use this route.",
+      "no_match": "No available route matches. Please give more detail.",
+      "ambiguous": "Which task would you like to perform?",
+      "incompatible": "This route does not support the input or attachment. Please resend it.",
+      "out_of_scope": "This route cannot process your request. Please rephrase it."
+    },
+    "task": {
+      "none": "No tasks are available.",
+      "not_found": "Specify a unique task ID. Use {command} tasks to list your tasks.",
+      "completed": "This one-time task is complete.",
+      "resumed": "Resumed {route}. Please continue.",
+      "suspended": "Task paused. Use {command} resume <task-id> to resume it.",
+      "forgotten": "Tasks and history cleared for this conversation.",
+      "idle": "There is no active task to cancel.",
+      "cancelled": "Current request cancelled."
+    },
+    "file": {
+      "expired": "The attachment has expired. Upload it again.",
+      "resend": "Resend the file and its purpose together.",
+      "missing": "Please provide the required attachment.",
+      "incompatible": "This route does not support the attachment.",
+      "unsupported": "No route can process this attachment.",
+      "clarify": "What would you like to do with these attachments?",
+      "same_message": "Send the file and description in the same message."
+    },
+    "command": {
+      "new": "Send your next request as a regular message to start a new task.",
+      "empty": "Enter a request or use {command} tasks to list tasks."
+    },
+    "error": {
+      "storage": "Storage is unavailable. The result cannot be confirmed.",
+      "provider": "Routing is unavailable. Try again later.",
+      "failed": "Processing failed. Try again later.",
+      "too_large": "Too much input or too many options. Narrow the request.",
+      "busy": "The service is busy. Try again later.",
+      "timeout": "This request timed out. Try again later.",
+      "queue_full": "The conversation queue is full. Try again later."
+    },
+    "warning": {
+      "unknown": "Delivery of reply {reference} is unknown. Later replies are paused. Ask an administrator to verify delivery.",
+      "unsent": "A reply could not be restored. Check whether the task finished.",
+      "review": "A previous task has an unknown outcome. Check it before retrying.",
+      "expired": "A previous request expired. Please resend it if needed."
+    },
+    "status": {
+      "active": "Active",
+      "suspended": "Paused",
+      "completed": "Completed",
+      "waiting_input": "Waiting for input"
+    },
+    "words": {
+      "yes": "yes|y",
+      "no": "no|n",
+      "continue": "continue|go on"
+    }
+  }
+}

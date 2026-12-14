@@ -1,0 +1,126 @@
+{
+  "$schema": ".template.schema.json",
+  "scopes": [
+    {
+      "scope": "strategy_router",
+      "types": [
+        {
+          "subtype": "plugin",
+          "types": [
+            "name",
+            "description",
+            "usage"
+          ]
+        },
+        {
+          "subtype": "permission",
+          "types": [
+            "use",
+            "manage",
+            "expired"
+          ]
+        },
+        {
+          "subtype": "prompt",
+          "types": [
+            "busy",
+            "unavailable",
+            "forget_command",
+            "forget",
+            "expired",
+            "early",
+            "declined",
+            "retry",
+            "changed",
+            "choose",
+            "continue",
+            "create",
+            "switch",
+            "reroute"
+          ]
+        },
+        {
+          "subtype": "route",
+          "types": [
+            "unavailable",
+            "denied",
+            "no_match",
+            "ambiguous",
+            "incompatible",
+            "out_of_scope"
+          ]
+        },
+        {
+          "subtype": "task",
+          "types": [
+            "none",
+            "not_found",
+            "completed",
+            "resumed",
+            "suspended",
+            "forgotten",
+            "idle",
+            "cancelled"
+          ]
+        },
+        {
+          "subtype": "file",
+          "types": [
+            "expired",
+            "resend",
+            "missing",
+            "incompatible",
+            "unsupported",
+            "clarify",
+            "same_message"
+          ]
+        },
+        {
+          "subtype": "command",
+          "types": [
+            "new",
+            "empty"
+          ]
+        },
+        {
+          "subtype": "error",
+          "types": [
+            "storage",
+            "provider",
+            "failed",
+            "too_large",
+            "busy",
+            "timeout",
+            "queue_full"
+          ]
+        },
+        {
+          "subtype": "warning",
+          "types": [
+            "unknown",
+            "unsent",
+            "review",
+            "expired"
+          ]
+        },
+        {
+          "subtype": "status",
+          "types": [
+            "active",
+            "suspended",
+            "completed",
+            "waiting_input"
+          ]
+        },
+        {
+          "subtype": "words",
+          "types": [
+            "yes",
+            "no",
+            "continue"
+          ]
+        }
+      ]
+    }
+  ]
+}

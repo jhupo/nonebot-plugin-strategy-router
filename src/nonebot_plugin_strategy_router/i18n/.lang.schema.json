@@ -1,0 +1,408 @@
+{
+  "title": "Lang Schema",
+  "description": "Schema for lang file",
+  "type": "object",
+  "properties": {
+    "strategy_router": {
+      "title": "Strategy_router",
+      "description": "Scope 'strategy_router' of lang item",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "title": "Plugin",
+          "description": "Scope 'plugin' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "title": "name",
+              "description": "value of lang item type 'name'",
+              "type": "string"
+            },
+            "description": {
+              "title": "description",
+              "description": "value of lang item type 'description'",
+              "type": "string"
+            },
+            "usage": {
+              "title": "usage",
+              "description": "value of lang item type 'usage'",
+              "type": "string"
+            }
+          }
+        },
+        "permission": {
+          "title": "Permission",
+          "description": "Scope 'permission' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "use": {
+              "title": "use",
+              "description": "value of lang item type 'use'",
+              "type": "string"
+            },
+            "manage": {
+              "title": "manage",
+              "description": "value of lang item type 'manage'",
+              "type": "string"
+            },
+            "expired": {
+              "title": "expired",
+              "description": "value of lang item type 'expired'",
+              "type": "string"
+            }
+          }
+        },
+        "prompt": {
+          "title": "Prompt",
+          "description": "Scope 'prompt' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "busy": {
+              "title": "busy",
+              "description": "value of lang item type 'busy'",
+              "type": "string"
+            },
+            "unavailable": {
+              "title": "unavailable",
+              "description": "value of lang item type 'unavailable'",
+              "type": "string"
+            },
+            "forget_command": {
+              "title": "forget_command",
+              "description": "value of lang item type 'forget_command'",
+              "type": "string"
+            },
+            "forget": {
+              "title": "forget",
+              "description": "value of lang item type 'forget'",
+              "type": "string"
+            },
+            "expired": {
+              "title": "expired",
+              "description": "value of lang item type 'expired'",
+              "type": "string"
+            },
+            "early": {
+              "title": "early",
+              "description": "value of lang item type 'early'",
+              "type": "string"
+            },
+            "declined": {
+              "title": "declined",
+              "description": "value of lang item type 'declined'",
+              "type": "string"
+            },
+            "retry": {
+              "title": "retry",
+              "description": "value of lang item type 'retry'",
+              "type": "string"
+            },
+            "changed": {
+              "title": "changed",
+              "description": "value of lang item type 'changed'",
+              "type": "string"
+            },
+            "choose": {
+              "title": "choose",
+              "description": "value of lang item type 'choose'",
+              "type": "string"
+            },
+            "continue": {
+              "title": "continue",
+              "description": "value of lang item type 'continue'",
+              "type": "string"
+            },
+            "create": {
+              "title": "create",
+              "description": "value of lang item type 'create'",
+              "type": "string"
+            },
+            "switch": {
+              "title": "switch",
+              "description": "value of lang item type 'switch'",
+              "type": "string"
+            },
+            "reroute": {
+              "title": "reroute",
+              "description": "value of lang item type 'reroute'",
+              "type": "string"
+            }
+          }
+        },
+        "route": {
+          "title": "Route",
+          "description": "Scope 'route' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unavailable": {
+              "title": "unavailable",
+              "description": "value of lang item type 'unavailable'",
+              "type": "string"
+            },
+            "denied": {
+              "title": "denied",
+              "description": "value of lang item type 'denied'",
+              "type": "string"
+            },
+            "no_match": {
+              "title": "no_match",
+              "description": "value of lang item type 'no_match'",
+              "type": "string"
+            },
+            "ambiguous": {
+              "title": "ambiguous",
+              "description": "value of lang item type 'ambiguous'",
+              "type": "string"
+            },
+            "incompatible": {
+              "title": "incompatible",
+              "description": "value of lang item type 'incompatible'",
+              "type": "string"
+            },
+            "out_of_scope": {
+              "title": "out_of_scope",
+              "description": "value of lang item type 'out_of_scope'",
+              "type": "string"
+            }
+          }
+        },
+        "task": {
+          "title": "Task",
+          "description": "Scope 'task' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "none": {
+              "title": "none",
+              "description": "value of lang item type 'none'",
+              "type": "string"
+            },
+            "not_found": {
+              "title": "not_found",
+              "description": "value of lang item type 'not_found'",
+              "type": "string"
+            },
+            "completed": {
+              "title": "completed",
+              "description": "value of lang item type 'completed'",
+              "type": "string"
+            },
+            "resumed": {
+              "title": "resumed",
+              "description": "value of lang item type 'resumed'",
+              "type": "string"
+            },
+            "suspended": {
+              "title": "suspended",
+              "description": "value of lang item type 'suspended'",
+              "type": "string"
+            },
+            "forgotten": {
+              "title": "forgotten",
+              "description": "value of lang item type 'forgotten'",
+              "type": "string"
+            },
+            "idle": {
+              "title": "idle",
+              "description": "value of lang item type 'idle'",
+              "type": "string"
+            },
+            "cancelled": {
+              "title": "cancelled",
+              "description": "value of lang item type 'cancelled'",
+              "type": "string"
+            }
+          }
+        },
+        "file": {
+          "title": "File",
+          "description": "Scope 'file' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "expired": {
+              "title": "expired",
+              "description": "value of lang item type 'expired'",
+              "type": "string"
+            },
+            "resend": {
+              "title": "resend",
+              "description": "value of lang item type 'resend'",
+              "type": "string"
+            },
+            "missing": {
+              "title": "missing",
+              "description": "value of lang item type 'missing'",
+              "type": "string"
+            },
+            "incompatible": {
+              "title": "incompatible",
+              "description": "value of lang item type 'incompatible'",
+              "type": "string"
+            },
+            "unsupported": {
+              "title": "unsupported",
+              "description": "value of lang item type 'unsupported'",
+              "type": "string"
+            },
+            "clarify": {
+              "title": "clarify",
+              "description": "value of lang item type 'clarify'",
+              "type": "string"
+            },
+            "same_message": {
+              "title": "same_message",
+              "description": "value of lang item type 'same_message'",
+              "type": "string"
+            }
+          }
+        },
+        "command": {
+          "title": "Command",
+          "description": "Scope 'command' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "new": {
+              "title": "new",
+              "description": "value of lang item type 'new'",
+              "type": "string"
+            },
+            "empty": {
+              "title": "empty",
+              "description": "value of lang item type 'empty'",
+              "type": "string"
+            }
+          }
+        },
+        "error": {
+          "title": "Error",
+          "description": "Scope 'error' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "storage": {
+              "title": "storage",
+              "description": "value of lang item type 'storage'",
+              "type": "string"
+            },
+            "provider": {
+              "title": "provider",
+              "description": "value of lang item type 'provider'",
+              "type": "string"
+            },
+            "failed": {
+              "title": "failed",
+              "description": "value of lang item type 'failed'",
+              "type": "string"
+            },
+            "too_large": {
+              "title": "too_large",
+              "description": "value of lang item type 'too_large'",
+              "type": "string"
+            },
+            "busy": {
+              "title": "busy",
+              "description": "value of lang item type 'busy'",
+              "type": "string"
+            },
+            "timeout": {
+              "title": "timeout",
+              "description": "value of lang item type 'timeout'",
+              "type": "string"
+            },
+            "queue_full": {
+              "title": "queue_full",
+              "description": "value of lang item type 'queue_full'",
+              "type": "string"
+            }
+          }
+        },
+        "warning": {
+          "title": "Warning",
+          "description": "Scope 'warning' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unknown": {
+              "title": "unknown",
+              "description": "value of lang item type 'unknown'",
+              "type": "string"
+            },
+            "unsent": {
+              "title": "unsent",
+              "description": "value of lang item type 'unsent'",
+              "type": "string"
+            },
+            "review": {
+              "title": "review",
+              "description": "value of lang item type 'review'",
+              "type": "string"
+            },
+            "expired": {
+              "title": "expired",
+              "description": "value of lang item type 'expired'",
+              "type": "string"
+            }
+          }
+        },
+        "status": {
+          "title": "Status",
+          "description": "Scope 'status' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "active": {
+              "title": "active",
+              "description": "value of lang item type 'active'",
+              "type": "string"
+            },
+            "suspended": {
+              "title": "suspended",
+              "description": "value of lang item type 'suspended'",
+              "type": "string"
+            },
+            "completed": {
+              "title": "completed",
+              "description": "value of lang item type 'completed'",
+              "type": "string"
+            },
+            "waiting_input": {
+              "title": "waiting_input",
+              "description": "value of lang item type 'waiting_input'",
+              "type": "string"
+            }
+          }
+        },
+        "words": {
+          "title": "Words",
+          "description": "Scope 'words' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "yes": {
+              "title": "yes",
+              "description": "value of lang item type 'yes'",
+              "type": "string"
+            },
+            "no": {
+              "title": "no",
+              "description": "value of lang item type 'no'",
+              "type": "string"
+            },
+            "continue": {
+              "title": "continue",
+              "description": "value of lang item type 'continue'",
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

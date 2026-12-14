@@ -1,0 +1,88 @@
+{
+  "$schema": ".lang.schema.json",
+  "strategy_router": {
+    "plugin": {
+      "name": "策略路由",
+      "description": "按权限选路、保持任务归属并向业务交付原生事件",
+      "usage": "直接发送需求。任务管理：{command} status | tasks | new | resume <ID> | cancel | forget"
+    },
+    "permission": {
+      "use": "使用策略路由",
+      "manage": "管理策略路由",
+      "expired": "权限已失效。"
+    },
+    "prompt": {
+      "busy": "待确认请求过多，请稍后重试。",
+      "unavailable": "原消息无法还原，请重新发送。",
+      "forget_command": "确认删除当前会话的任务、历史和待发内容？请发送 {command} forget yes 或 {command} forget no。",
+      "forget": "确认删除当前会话中的任务、历史和待发内容？请直接回复“确认”或“否”。",
+      "expired": "待确认请求已失效，请重新发送原需求。",
+      "early": "请在收到确认提示后重新回复。",
+      "declined": "已放弃本次操作，未切换任务。",
+      "retry": "请按上条提示明确选择，或直接回复“否”。",
+      "changed": "候选已变更，请重新发送原需求。",
+      "choose": "请选择编号：",
+      "continue": "继续",
+      "create": "新建",
+      "switch": "要暂停当前任务并切换到 {route} 吗？",
+      "reroute": "是否暂停当前任务并用刚才的内容重新选路？"
+    },
+    "route": {
+      "unavailable": "原业务已不可用或版本不兼容，请重新开始。",
+      "denied": "无权访问该业务。",
+      "no_match": "没有匹配到可用业务，请补充需求。",
+      "ambiguous": "请说明具体希望处理哪项业务。",
+      "incompatible": "该业务不支持当前输入或附件，请重新发送。",
+      "out_of_scope": "该业务无法处理此请求，请重新说明需求。"
+    },
+    "task": {
+      "none": "当前没有可见任务。",
+      "not_found": "请指定唯一的任务 ID，可用 {command} tasks 查看。",
+      "completed": "该一次性任务已完成。",
+      "resumed": "已恢复 {route}，请继续。",
+      "suspended": "任务已暂停，请用 {command} resume 任务ID 恢复。",
+      "forgotten": "已清除当前会话的任务和历史。",
+      "idle": "当前没有可取消的任务。",
+      "cancelled": "已取消当前请求。"
+    },
+    "file": {
+      "expired": "附件引用已失效，请重新上传。",
+      "resend": "请将文件和用途一起重发。",
+      "missing": "请补充所需的附件。",
+      "incompatible": "当前业务不支持该附件。",
+      "unsupported": "没有可处理该附件的业务。",
+      "clarify": "请说明这些附件的用途。",
+      "same_message": "请将文件和说明放在同一条消息里重发。"
+    },
+    "command": {
+      "new": "下一条普通消息将作为新需求处理。",
+      "empty": "请输入需求，或使用 {command} tasks 查看任务。"
+    },
+    "error": {
+      "storage": "存储暂时不可用，无法确认结果。",
+      "provider": "选路服务暂时不可用，请稍后重试。",
+      "failed": "本次处理未完成，请稍后重试。",
+      "too_large": "内容或候选过多，请缩小范围。",
+      "busy": "当前服务繁忙，请稍后再试。",
+      "timeout": "本轮处理超时，请稍后重试。",
+      "queue_full": "当前会话排队已满，请稍后再试。"
+    },
+    "warning": {
+      "unknown": "回复 {reference} 的投递结果未知，后续回复已暂停，请联系管理员核对。",
+      "unsent": "此前有回复无法还原，业务可能已完成，请核对结果。",
+      "review": "此前有业务执行结果未知，请先核对，不要重复执行。",
+      "expired": "此前有请求已过期，若仍需处理请重新发送。"
+    },
+    "status": {
+      "active": "进行中",
+      "suspended": "已暂停",
+      "completed": "已完成",
+      "waiting_input": "等待补充"
+    },
+    "words": {
+      "yes": "是|好的|确认|确定|好",
+      "no": "否|不|取消|不用",
+      "continue": "继续|接着|继续吧"
+    }
+  }
+}

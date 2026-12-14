@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local NoneBot profiles and runtime data
+.env.*
+!.env.example
+/data/
+/logs/

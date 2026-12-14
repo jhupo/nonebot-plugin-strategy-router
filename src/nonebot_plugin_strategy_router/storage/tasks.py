@@ -1,0 +1,61 @@
+"""Scoped task and history queries. Presentation belongs to the services layer."""
+
+from sqlalchemy import select
+
+from .models import Conversation, History, Outbox, Task, Turn
+
+
+async def delivery_issues(store, scope):
+    """Report recovery failures without exposing task names or message content."""
+    async with store.tx() as db:
+        cutoff = store.now() - store.retention
+        blocked = await db.scalar(
+            select(Outbox.turn_id)
+            .where(Outbox.scope == scope, Outbox.status == "unknown", Outbox.created > cutoff)
+            .limit(1)
+        )
+        unsent = await db.scalar(
+            select(Outbox.turn_id)
+            .where(Outbox.scope == scope, Outbox.status == "undeliverable", Outbox.created > cutoff)
+            .limit(1)
+        )
+        interrupted = await db.scalar(
+            select(Turn.status)
+            .where(
+                Turn.scope == scope,
+                Turn.status.in_(("review", "expired")),
+                Turn.created > cutoff,
+            )
+            .order_by(Turn.seq.desc())
+            .limit(1)
+        )
+    return blocked, bool(unsent), interrupted
+
+
+async def list_tasks(store, scope, *, active=False):
+    async with store.tx() as db:
+        q = select(Task).where(
+            Task.scope == scope,
+            Task.status != "cancelled",
+            Task.updated > store.now() - store.retention,
+        )
+        if active:
+            q = q.join(Conversation, Conversation.active == Task.id).where(
+                Conversation.scope == scope
+            )
+        return list((await db.scalars(q.order_by(Task.updated.desc()))).all())
+
+
+async def history(store, task):
+    async with store.tx() as db:
+        q = (
+            select(History.content)
+            .where(
+                History.task_id == task.id,
+                History.scope == task.scope,
+                History.created > store.now() - store.retention,
+            )
+            .order_by(History.seq.desc())
+            .limit(20)
+        )
+        return tuple(reversed((await db.scalars(q)).all()))
