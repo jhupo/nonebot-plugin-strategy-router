@@ -10,10 +10,10 @@ from ..types import TurnResult
 
 
 class Scheduler:
-    def __init__(self, store, config):
+    def __init__(self, store):
         self.store = store
-        self.config = config
-        self.slots = asyncio.Semaphore(config.strategy_router_concurrency)
+        self.config = store.config
+        self.slots = asyncio.Semaphore(self.config.strategy_router_concurrency)
         self.running = {}
         self.waiters = set()
         self.queues: dict[tuple[str, int], dict[int, asyncio.Event]] = {}

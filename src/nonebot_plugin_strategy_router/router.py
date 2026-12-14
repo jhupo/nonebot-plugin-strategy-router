@@ -21,12 +21,12 @@ from .types import TurnResult
 
 
 class Router:
-    def __init__(self, config, registry, provider, store):
-        self.config = config
+    def __init__(self, registry, provider, store):
+        self.config = store.config
         self.registry = registry
         self.provider = provider
         self.store = store
-        self.scheduler = Scheduler(store, config)
+        self.scheduler = Scheduler(store)
         self.metrics = Telemetry()
         self.tasks = TaskService(store, registry, self.scheduler)
         self.controller = TurnController(

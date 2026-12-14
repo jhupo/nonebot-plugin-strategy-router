@@ -7,10 +7,8 @@ from ..i18n import msg
 from ..matcher import RouteMatches
 from .identity import identify
 
-
-def declare_nodes():
-    declare(NodeSpec("router.use", description=msg.permission.use()))
-    declare(NodeSpec("router.manage", description=msg.permission.manage()))
+declare(NodeSpec("router.use", description=msg.permission.use()))
+declare(NodeSpec("router.manage", description=msg.permission.manage()))
 
 
 class Access:

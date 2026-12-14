@@ -2,7 +2,7 @@ import asyncio
 
 from nonebot import logger
 
-from .config import plugin_config as config
+from .config import plugin_config
 from .matcher import registry
 from .providers.loader import load_provider
 from .router import Router
@@ -15,16 +15,16 @@ runtime: Router | None = None
 async def startup() -> None:
     global runtime
     registry.freeze()
-    store = TaskStore(config)
+    store = TaskStore(plugin_config)
     await store.check()
-    provider = load_provider(config)
+    provider = load_provider(plugin_config)
     try:
         await provider.startup()
-        runtime = Router(config, registry, provider, store)
+        runtime = Router(registry, provider, store)
         runtime.recovery = asyncio.create_task(maintain(runtime))
         logger.info(
             "strategy-router ready entry={} provider={} routes={}",
-            config.strategy_router_entry,
+            plugin_config.strategy_router_entry,
             type(provider).__name__,
             len(registry.snapshot()),
         )

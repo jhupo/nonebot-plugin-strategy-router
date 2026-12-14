@@ -1,6 +1,6 @@
 # NoneBot2 策略路由插件设计方案
 
-`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.2
+`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.3
 
 本文记录首版架构、已实现的接口和验收目标。第 10 节列出实际文件，第 11 节区分本地验证与上线前验证。安装和运行见仓库 `README.md`，业务示例见 `docs/integration.md`，迁移与恢复见 `docs/operations.md`。
 
@@ -46,8 +46,8 @@
 
 ```mermaid
 flowchart TB
-    NB["NoneBot · 消息事件"] -->|仅本插件管理命令| CMD["commands · on_alconna + Option + Args"]
-    NB -->|指向机器人的非命令消息| MSG["events/messages · on_message + to_me"]
+    NB["NoneBot · 消息事件"] -->|仅本插件管理命令| CMD["commands/control · on_alconna + Option + Args"]
+    NB -->|指向机器人的非命令消息| MSG["events/mention · on_message + to_me"]
     CMD -->|assign 分派单个操作| R["Router · dispatch"]
     MSG --> R
     API["宿主调用 / 指定通知"] --> R
@@ -100,11 +100,11 @@ NoneBot 负责接收适配器事件、匹配响应器、检查权限、注入依
 
 ### 2.2 谁能触发，怎样避免抢消息
 
-**命令入口**在 `commands/__init__.py`。一份 `Alconna` 声明用 `Option` 定义六个管理操作，`Args` 约束任务 ID 和可选的 `yes/no`，`@route.assign()` 分派并注入 `task_id: str` 或 `answer: Match[str]`。`on_alconna(use_cmd_start=True)` 从 NoneBot 获取前缀，`api_only` 没有命令 Matcher，显式 `dispatch(command=True)` 才从宿主配置读取前缀并解析相同声明。普通消息不走这份语法。
+**命令入口**在 `commands/control.py`。`commands/__init__.py` 只定义共享语法和显式调用的解析逻辑，不注册全局 Matcher。一份 `Alconna` 声明用 `Option` 定义六个管理操作，`Args` 约束任务 ID 和可选的 `yes/no`，`@route.assign()` 分派并注入 `task_id: str` 或 `answer: Match[str]`。`on_alconna(use_cmd_start=True)` 从 NoneBot 获取前缀，`api_only` 没有命令 Matcher，显式 `dispatch(command=True)` 才从宿主配置读取前缀并解析相同声明。普通消息不走这份语法。
 
 框架可能把重复的同名选项合并，故在执行前同时检查选项数和输入词数。混合、重复、缺参、多参和带附件的管理命令都不会触发操作。关闭 Alconna 自动回显，授权后才由 `get_help()` 根据声明和 Tarina 语言包生成帮助，不输出解析异常或用户输入。`CommandText` 只读取当前事件的 `get_plaintext()`，避免跨用户消息 ID 撞号时复用缓存；业务输入仍来自 `get_message()`。
 
-**自然消息入口**在 `events/messages.py`。`to_me()` 与 `Rule` 联合筛选，`Command()` 排除框架识别的命令。`Router.dispatch` 在鉴权、入队和读取绑定前，跳过宿主非空命令前缀、空前缀下 `TrieRule` 识别的命令及 Alconna 已注册的固定命令头；不尝试执行其他插件的命令解析器。自行匹配的正则、快捷方式和未注册裸词需宿主提前过滤或阻断。两种入口都通过 `events.submit` 进入 `Router.dispatch`，插件入口 `__init__.py` 根据配置选择入口并注册 NoneBot 的启动和关闭钩子。启动时才冻结路由表，保证业务插件可以在导入时声明路由。
+**自然消息入口**在 `events/mention.py`，通过 `handlers=[submit]` 直接使用共享处理函数。`events/messages.py` 只构造输入视图并识别命令，导入它不会订阅消息。`to_me()` 与 `Rule` 联合筛选，`Command()` 排除框架识别的命令。`Router.dispatch` 在鉴权、入队和读取绑定前，跳过宿主非空命令前缀、空前缀下 `TrieRule` 识别的命令及 Alconna 已注册的固定命令头；不尝试执行其他插件的命令解析器。自行匹配的正则、快捷方式和未注册裸词需宿主提前过滤或阻断。两种入口都通过 `events.submit` 进入 `Router.dispatch`，插件入口 `__init__.py` 根据配置选择入口并注册 NoneBot 的启动和关闭钩子。启动时才冻结路由表，保证业务插件可以在导入时声明路由。
 
 **语言资源**与 `nonebot-plugin-alconna` 共用 Tarina。`i18n/.config.json` 将包名注册为 `nonebot_plugin_strategy_router`，翻译范围为 `strategy_router`；`lang.load()` 一次加载目录中的 `zh-CN.json` 与 `en-US.json`。静态文案通过模板生成的 `Lang.strategy_router` 取值，动态状态与错误键用 `lang.require()`。初始化结束时保留宿主原有语言，不另设 `LOCALE`，不创建第二个 `/lang` 命令。宿主切换语言后新生成的回复随之改变，已写入待发队列的文本不回译。确认、拒绝与继续从已注册语言包汇总，模型提示词和原生业务消息不受影响。
 
@@ -159,11 +159,11 @@ Router 不把事件再次交给 `handle_event`，不触发其他全局 Matcher�
 ```mermaid
 flowchart TB
     A["宿主加载 Router"] --> B["声明依赖、配置与权限节点"]
-    B --> C["业务插件声明 on_route"]
-    C --> D{"启用 Router？"}
+    B --> D{"启用 Router？"}
     D -->|否| E["不开放消息入口，不导入 Provider 实现"]
-    D -->|是| F["按入口模式设置 Matcher"]
-    F --> G["启动时冻结路由并检查存储"]
+    D -->|是| F["按入口模式导入响应器模块，注册生命周期钩子"]
+    F --> C["业务插件声明 on_route"]
+    C --> G["启动时冻结路由并检查存储"]
     G --> H["解析配置路径并校验 Provider 子类"]
     H --> I["构造唯一实例，调用 startup"]
     I --> J["恢复记录并开放调度"]
@@ -642,7 +642,7 @@ flowchart TB
 
 ## 7. 配置参考
 
-配置字段统一加 `STRATEGY_ROUTER_` 前缀，使用 `get_plugin_config(Config)` 读取。两种内置 Provider 使用同一组配置。`openai` 和 `jev` 是内置短名，对应 `~openai` 和 `~jev`。独立第三方模块继续使用 `模块[:类名]`。以下核心字段之外，其余选项均有默认值。
+配置字段统一加 `STRATEGY_ROUTER_` 前缀，使用 `get_plugin_config(Config)` 读取。`config.py` 在加载时读取一次，入口模块直接导入 `plugin_config` 使用优先级等字段。启动时 `TaskStore` 和 Provider 接收本次运行的配置，Router 和调度器复用 `store.config`，避免重复传参。两种内置 Provider 使用同一组配置。`openai` 和 `jev` 是内置短名，对应 `~openai` 和 `~jev`。独立第三方模块继续使用 `模块[:类名]`。以下核心字段之外，其余选项均有默认值。
 
 | 核心字段 | 默认值 | 语义与校验 |
 | --- | --- | --- |
@@ -721,11 +721,13 @@ nonebot-plugin-strategy-router/
 │   └── nonebot_plugin_strategy_router/
 │       ├── commands/
 │       │   ├── __init__.py
+│       │   ├── control.py
 │       │   └── direct.py
 │       ├── events/
 │       │   ├── __init__.py
 │       │   ├── attachments.py
 │       │   ├── identity.py
+│       │   ├── mention.py
 │       │   ├── messages.py
 │       │   ├── permission.py
 │       │   └── persistence.py

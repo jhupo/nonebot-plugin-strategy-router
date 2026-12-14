@@ -23,7 +23,7 @@ async def test_offline_examples(bot, event, monkeypatch):
     config = Config(strategy_router_enabled=True, strategy_router_provider="local_rules")
     provider = load_provider(config)
     provider.decide = AsyncMock(wraps=provider.decide)
-    runtime = Router(config, registry, provider, TaskStore(config))
+    runtime = Router(registry, provider, TaskStore(config))
     monkeypatch.setattr(lifecycle, "runtime", runtime)
     previous = set(matchers[1])
     try:

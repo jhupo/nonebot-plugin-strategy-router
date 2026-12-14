@@ -17,6 +17,8 @@ nonebot.init(
     sqlalchemy_database_url="sqlite+aiosqlite:///" + str(Path("smoke.db").resolve().as_posix()),
     alembic_startup_check=False,
     strategy_router_enabled=True,
+    strategy_router_message_priority=83,
+    strategy_router_command_priority=13,
     **({} if gateway else {"strategy_router_provider": "offline"}),
     **({} if custom or gateway else {"strategy_router_entry": sys.argv[1]}),
     localstore_use_cwd=True,
@@ -27,6 +29,9 @@ from tarina.lang import lang
 m = nonebot.require("nonebot_plugin_strategy_router")
 lang.select("en-US")
 print("MODULE:", m.__file__)
+plugin = nonebot.get_plugin(m.__name__)
+expected = {"api_only": [], "command": [13]}.get(sys.argv[1], [13, 83])
+assert sorted(item.priority for item in plugin.matcher) == expected, plugin.matcher
 if custom:
     from nonebot_plugin_alconna import Alconna, on_alconna
 
@@ -91,6 +96,11 @@ async def main():
             assert bot.send.await_count == 1
             assert (await m.dispatch(bot, control, command=True)).status == "status"
             assert (await m.dispatch(bot, control, command=True)).status == "duplicate"
+            # Parsing a control through the API must not install a global matcher.
+            await handle_event(bot, control.model_copy(update={"message_id": 335}))
+            assert bot.send.await_count == 1
+            assert f"{m.__name__}.commands.control" not in sys.modules
+            assert f"{m.__name__}.events.mention" not in sys.modules
 
         print("SENT", bot.send.await_args_list)
         assert bot.send.await_count == 1

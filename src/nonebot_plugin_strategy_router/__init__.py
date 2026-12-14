@@ -14,7 +14,6 @@ for dependency in (
 from . import lifecycle
 from .config import Config, plugin_config
 from .errors import ProviderError
-from .events.permission import declare_nodes
 from .i18n import command_name, msg
 from .matcher import RouteMatcher, declare, on_route
 from .providers import Provider
@@ -59,18 +58,14 @@ __all__ = [
     "on_route",
 ]
 
-declare_nodes()
 if not plugin_config.strategy_router_enabled:
     logger.info("strategy-router disabled")
 else:
+    # Import only the matcher modules enabled by the host.
     if plugin_config.strategy_router_entry != "api_only":
-        from . import commands
-
-        commands.setup(plugin_config)
+        from .commands import control  # noqa: F401
     if plugin_config.strategy_router_entry == "mention":
-        from .events import messages
-
-        messages.setup(plugin_config)
+        from .events import mention  # noqa: F401
 
     driver = get_driver()
     driver.on_startup(lifecycle.startup)

@@ -23,7 +23,7 @@ def router(monkeypatch):
     registry = RouteRegistry()
     monkeypatch.setattr(matcher, "registry", registry)
     config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
-    instance = Router(config, registry, RulesProvider(), TaskStore(config))
+    instance = Router(registry, RulesProvider(), TaskStore(config))
     monkeypatch.setattr(lifecycle, "runtime", instance)
     return instance
 

@@ -111,6 +111,6 @@ def make():
             registry.declare(spec, handler)
         registry.freeze()
         store = TaskStore(config, **({"clock": clock} if clock else {}))
-        return Router(config, registry, provider or RulesProvider(), store)
+        return Router(registry, provider or RulesProvider(), store)
 
     return build

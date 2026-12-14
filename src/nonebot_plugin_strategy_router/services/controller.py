@@ -19,7 +19,7 @@ class TurnController:
     def __init__(self, routing, tasks: TaskService):
         self.routing = routing
         self.store = routing.store
-        self.cfg = self.store.config
+        self.config = self.store.config
         self.registry = routing.registry
         self.tasks = tasks
         self.prompts = tasks.prompts
@@ -44,10 +44,12 @@ class TurnController:
         active = claim.active
         if active:
             age = now - active.updated
-            if active.status == "completed" and age >= self.cfg.strategy_router_followup_seconds:
+            if active.status == "completed" and age >= self.config.strategy_router_followup_seconds:
                 active = None
                 claim.clear = True
-            elif active.status != "completed" and age >= self.cfg.strategy_router_bind_ttl_seconds:
+            elif (
+                active.status != "completed" and age >= self.config.strategy_router_bind_ttl_seconds
+            ):
                 active = None
                 claim.pause = True
                 if not request.command and request.text.casefold() in CONTINUE:
@@ -67,7 +69,7 @@ class TurnController:
                 claim.pending = None
                 return await self.confirm(claim, access, request, stop, active, pending, now)
             self.prompts.remember(claim, "forget")
-            if self.cfg.strategy_router_entry == "command":
+            if self.config.strategy_router_entry == "command":
                 return TurnResult("confirm", msg.prompt.forget_command(command=command_name()))
             return TurnResult("confirm", msg.prompt.forget())
         if command:

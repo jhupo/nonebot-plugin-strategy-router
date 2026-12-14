@@ -30,7 +30,7 @@ def routed(monkeypatch):
     monkeypatch.setattr(matcher, "registry", registry)
     demo = on_route("demo", "demo", permission_node="router.use", accepts={"text", "file"})
     config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
-    router = Router(config, registry, RulesProvider(), TaskStore(config))
+    router = Router(registry, RulesProvider(), TaskStore(config))
     monkeypatch.setattr(lifecycle, "runtime", router)
     return demo, router
 

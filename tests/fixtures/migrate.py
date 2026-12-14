@@ -19,6 +19,9 @@ import sys
 
 assert not any(name.endswith((".providers.openai", ".providers.jev")) for name in sys.modules)
 assert asyncio.run(router.dispatch(None, None)).status == "disabled"
+assert not nonebot.get_plugin(router.__name__).matcher
+assert f"{router.__name__}.commands.control" not in sys.modules
+assert f"{router.__name__}.events.mention" not in sys.modules
 from nonebot_plugin_orm import _init_orm, migrate
 from sqlalchemy.util import greenlet_spawn
 

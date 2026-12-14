@@ -10,7 +10,7 @@ from ..events.persistence import decode
 class PendingPrompts:
     def __init__(self, store):
         self.store = store
-        self.cfg = store.config
+        self.config = store.config
         self.saved = {}
 
     def rollback(self, claim, before):
@@ -39,9 +39,9 @@ class PendingPrompts:
     def remember(self, claim, kind, request=None, **details):
         self.expire()
         token = uuid4().hex
-        expires = self.store.now() + min(300, self.cfg.strategy_router_bind_ttl_seconds)
+        expires = self.store.now() + min(300, self.config.strategy_router_bind_ttl_seconds)
         if request:
-            if len(self.saved) >= self.cfg.strategy_router_queue_size * 4:
+            if len(self.saved) >= self.config.strategy_router_queue_size * 4:
                 raise Rejected("busy", "prompt.busy")
             self.saved[claim.scope, claim.turn.epoch, token] = (expires, request)
         claim.pending = dict(
@@ -65,7 +65,7 @@ class PendingPrompts:
         if stored:
             return stored[1]
         data = pending.get("payload")
-        if data and self.cfg.strategy_router_persist_events:
+        if data and self.config.strategy_router_persist_events:
             try:
                 return capture(decode(bot, data), target=data["target"])
             except Exception:

@@ -1,18 +1,14 @@
-"""Native message entry, and the read-only input view used by all entry points."""
+"""Read-only input and command detection shared by all entry points."""
 
 from dataclasses import dataclass, field
 
 from arclet.alconna import command_manager
-from nonebot import get_driver, on_message
+from nonebot import get_driver
 from nonebot.adapters import Bot, Event
-from nonebot.matcher import Matcher
-from nonebot.params import Command
-from nonebot.rule import Rule, TrieRule, to_me
+from nonebot.rule import TrieRule
 from nonebot.typing import T_State
 
-from ..config import Config
 from ..types import Attachment
-from . import submit
 from .attachments import inspect_segments
 
 
@@ -62,19 +58,3 @@ def is_command(bot: Bot, event: Event, text: str, name: str) -> bool:
         )
         for cmd in command_manager.get_commands()
     )
-
-
-def setup(config: Config) -> None:
-    async def eligible(event: Event, cmd: tuple[str, ...] | None = Command()) -> bool:
-        text = event.get_plaintext().strip()
-        if cmd:
-            return False
-        return bool(text or inspect_segments(event.get_message()))
-
-    matcher = on_message(
-        rule=to_me() & Rule(eligible), block=False, priority=config.strategy_router_message_priority
-    )
-
-    @matcher.handle()
-    async def run(bot: Bot, event: Event, matcher: Matcher):
-        await submit(bot, event, matcher)
