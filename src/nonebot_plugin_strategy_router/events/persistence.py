@@ -29,7 +29,7 @@ def encode(bot, event, request, enabled):
             return None
         data = json.loads(raw)
         restored = decode(bot, data)
-        if type(restored) is not type(event) or restored.get_message() != request.payload:
+        if type(restored) is not type(event) or restored.get_message() != event.get_message():
             return None
         return data
     except Exception:
@@ -43,37 +43,25 @@ def decode(bot: Bot, data: dict) -> Event:
     raw = data.get("event")
     if not isinstance(raw, dict):
         raise ValueError("Invalid event snapshot")
-    if "model" in data:
-        if data.get("adapter") != bot.adapter.get_name():
-            raise ValueError("Stored adapter mismatch")
-        # Only use classes already loaded by the active bot's adapter package.
-        package = type(bot).__module__.rpartition(".")[0]
-        module = data.get("module")
-        if (
-            not isinstance(module, str)
-            or not isinstance(data["model"], str)
-            or module not in sys.modules
-        ):
-            raise ValueError("Invalid event model")
-        if not package or not (module == package or module.startswith(package + ".")):
-            raise ValueError("Unrelated event module")
-        model = vars(sys.modules[module]).get(data["model"])
-        if not isclass(model) or not issubclass(model, Event) or model.__module__ != module:
-            raise ValueError("Unknown event model")
-        event = type_validate_python(model, deepcopy(raw))
-        if event.model_dump(mode="json", by_alias=True) != raw:
-            raise ValueError("Lossy event round trip")
-    else:
-        # Legacy snapshots predate the adapter/model fields. Use the adapter's own parser.
-        if data.get("codec", "onebot_v11") != "onebot_v11" or "group" not in data:
-            raise ValueError("Unknown legacy event")
-        resolve = getattr(bot.adapter, "get_event_model", None)
-        if not callable(resolve):
-            raise ValueError("No legacy event resolver")
-        model = next(iter(resolve(deepcopy(raw))), None)
-        if not isclass(model) or not issubclass(model, Event):
-            raise ValueError("Unknown legacy model")
-        event = type_validate_python(model, deepcopy(raw))
+    if data.get("adapter") != bot.adapter.get_name():
+        raise ValueError("Stored adapter mismatch")
+    # Only use classes already loaded by the active bot's adapter package.
+    package = type(bot).__module__.rpartition(".")[0]
+    module = data.get("module")
+    if (
+        not isinstance(module, str)
+        or not isinstance(data.get("model"), str)
+        or module not in sys.modules
+    ):
+        raise ValueError("Invalid event model")
+    if not package or not (module == package or module.startswith(package + ".")):
+        raise ValueError("Unrelated event module")
+    model = vars(sys.modules[module]).get(data["model"])
+    if not isclass(model) or not issubclass(model, Event) or model.__module__ != module:
+        raise ValueError("Unknown event model")
+    event = type_validate_python(model, deepcopy(raw))
+    if event.model_dump(mode="json", by_alias=True) != raw:
+        raise ValueError("Lossy event round trip")
     if event.get_type() != "message" or str(getattr(event, "self_id", bot.self_id)) != str(
         bot.self_id
     ):

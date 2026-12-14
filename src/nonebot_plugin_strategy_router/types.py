@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from nonebot.adapters import Message
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf, PositiveFloat, model_validator
 
 
 class Frozen(BaseModel):
@@ -111,7 +111,7 @@ class RouteContext:
     history: tuple[dict, ...]
     missing: tuple[str, ...]
     attachments: tuple[Attachment, ...]
-    cancelled: asyncio.Event
+    cancelled: InstanceOf[asyncio.Event]
     resume_ref: str | None = None
     summary: str = ""
     text: str = ""

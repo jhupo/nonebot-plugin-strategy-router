@@ -1,8 +1,8 @@
 import asyncio
 
-from nonebot import get_driver
+from nonebot import logger
 
-from .events.permission import declare_nodes
+from .config import plugin_config as config
 from .matcher import registry
 from .providers.loader import load_provider
 from .router import Router
@@ -12,38 +12,30 @@ from .storage import TaskStore
 runtime: Router | None = None
 
 
-def install(config):
-    declare_nodes()
-    if not config.strategy_router_enabled:
-        return
-    if config.strategy_router_entry != "api_only":
-        from . import commands
+async def startup() -> None:
+    global runtime
+    registry.freeze()
+    store = TaskStore(config)
+    await store.check()
+    provider = load_provider(config)
+    try:
+        await provider.startup()
+        runtime = Router(config, registry, provider, store)
+        runtime.recovery = asyncio.create_task(maintain(runtime))
+        logger.info(
+            "strategy-router ready entry={} provider={} routes={}",
+            config.strategy_router_entry,
+            type(provider).__name__,
+            len(registry.snapshot()),
+        )
+    except BaseException:
+        await provider.aclose()
+        raise
 
-        commands.setup(config)
-    if config.strategy_router_entry == "mention":
-        from .events import messages
 
-        messages.setup(config)
-    driver = get_driver()
-
-    @driver.on_startup
-    async def startup():
-        global runtime
-        registry.freeze()
-        store = TaskStore(config)
-        await store.check()
-        provider = load_provider(config)
-        try:
-            await provider.startup()
-            runtime = Router(config, registry, provider, store)
-            runtime.recovery = asyncio.create_task(maintain(runtime))
-        except BaseException:
-            await provider.aclose()
-            raise
-
-    @driver.on_shutdown
-    async def shutdown():
-        global runtime
-        router, runtime = runtime, None
-        if router:
-            await router.aclose()
+async def shutdown() -> None:
+    global runtime
+    router, runtime = runtime, None
+    if router:
+        await router.aclose()
+        logger.info("strategy-router stopped")

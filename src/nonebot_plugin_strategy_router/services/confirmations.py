@@ -13,6 +13,12 @@ class PendingPrompts:
         self.cfg = store.config
         self.saved = {}
 
+    def rollback(self, claim, before):
+        """Release only the prompt staged by this turn, not a previous question."""
+        if claim.pending and (not before or claim.pending["token"] != before["token"]):
+            self.saved.pop((claim.scope, claim.turn.epoch, claim.pending["token"]), None)
+            claim.pending = None
+
     def committed(self, claim, before):
         if before and (not claim.pending or before["token"] != claim.pending["token"]):
             self.saved.pop((claim.scope, claim.turn.epoch, before["token"]), None)

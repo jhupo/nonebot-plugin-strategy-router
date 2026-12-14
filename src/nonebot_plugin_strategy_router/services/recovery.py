@@ -49,7 +49,7 @@ async def _recover_reply(router, item, route):
         return
     if route:
         binding = router.registry.get(route)
-        if not binding or not await access.recheck() or not await access.permits(binding.spec):
+        if not binding or not await access.recheck() or not await access.permits(binding):
             await outbox.discard_pending(store, item.turn_id)
             return
 

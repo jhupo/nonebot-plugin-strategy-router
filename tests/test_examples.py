@@ -1,0 +1,49 @@
+import runpy
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from nonebot.matcher import matchers
+from nonebot.message import handle_event
+from nonebot.rule import TrieRule
+
+from nonebot_plugin_strategy_router import Config, lifecycle, matcher
+from nonebot_plugin_strategy_router.matcher import RouteRegistry
+from nonebot_plugin_strategy_router.providers.loader import load_provider
+from nonebot_plugin_strategy_router.router import Router
+from nonebot_plugin_strategy_router.storage import TaskStore
+
+
+async def test_offline_examples(bot, event, monkeypatch):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    monkeypatch.syspath_prepend(str(examples))
+    monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
+    registry = RouteRegistry()
+    monkeypatch.setattr(matcher, "registry", registry)
+    config = Config(strategy_router_enabled=True, strategy_router_provider="local_rules")
+    provider = load_provider(config)
+    provider.decide = AsyncMock(wraps=provider.decide)
+    runtime = Router(config, registry, provider, TaskStore(config))
+    monkeypatch.setattr(lifecycle, "runtime", runtime)
+    previous = set(matchers[1])
+    try:
+        runpy.run_path(str(examples / "route_demo.py"))
+        registry.freeze()
+        original = event("echo hello  ")
+        await handle_event(bot, original)
+        assert bot.send.await_args.args[1] is original.message
+        await handle_event(bot, event("report"))
+        assert bot.send.await_args.args[1] == "Please upload a file."
+        await handle_event(bot, event("/demo_echo hello"))
+        assert str(bot.send.await_args.kwargs["message"]) == "hello"
+        upload = Message([MessageSegment("file", {"name": "report.csv"})])
+        await handle_event(bot, event(upload))
+        assert bot.send.await_args.args[1] == "Files received: 1. Send end to finish."
+        await handle_event(bot, event("end"))
+        assert bot.send.await_args.args[1] == "Report complete."
+        assert bot.send.await_count == 5
+        assert provider.decide.await_count == 2
+    finally:
+        for command in set(matchers[1]) - previous:
+            command.destroy()
+        await runtime.aclose()

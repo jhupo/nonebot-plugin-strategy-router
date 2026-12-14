@@ -9,11 +9,12 @@ async def submit(
 ) -> None:
     from ..lifecycle import runtime
 
-    if runtime and str(event.get_user_id()) != str(bot.self_id):
+    if runtime:
         await runtime.dispatch(
             bot,
             event,
             control=(action, argument) if action else None,
             send=True,
             accepted=matcher.stop_propagation,
+            state=matcher.state,
         )

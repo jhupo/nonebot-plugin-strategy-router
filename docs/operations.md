@@ -17,10 +17,10 @@
 
 ## 配置迁移
 
-- **入口变更。** 总开关仍默认关闭；启用后默认 `mention`，只接收指向机器人的普通消息和本插件管理命令。旧配置如果写死 `command`，升级后只会有管理命令；需要自动选路请改为 `mention`。原来的带前缀业务请求改为直接发正文。换题先发 `/route new`，再单独发新需求。
+- **入口变更。** 总开关仍默认关闭；启用后默认 `mention`，接收指向机器人的普通消息和管理命令；业务显式声明的 `cmd` 是独立入口。旧配置如果写死 `command`，升级后不会自动接收普通消息；需要自动选路请改为 `mention`。原来的带前缀业务请求改为直接发正文。换题先发 `/route new`，再单独发新需求。
 - 命令名由 `STRATEGY_ROUTER_COMMAND` 设置，默认 `route`，不包含前缀。旧部署设为 `ai` 即可沿用原名；宿主的 `COMMAND_START` 继续生效。`mention` 会跳过命令前缀和 NoneBot 已识别的命令。空前缀无法区分所有未注册的裸词与自然语言，存在歧义时使用 `command` 或 `api_only`。
 - 移除 `STRATEGY_ROUTER_LOCALE`。语言包由 Tarina 统一管理，支持 `zh-CN`、`en-US`。宿主启用 Alconna 内置 `lang` 插件后，可用 `/lang list nonebot_plugin_strategy_router` 和 `/lang switch en-US`。它切换的是进程语言，不是用户级偏好；是否开放切换由宿主决定。Router 不额外注册语言命令。业务回复由业务自行本地化。
-- 旧开关 `STRATEGY_ROUTER_PERSIST_ONEBOT` 仍可读取；同时提供时优先用 `STRATEGY_ROUTER_PERSIST_EVENTS`。默认关闭，普通分发不需要安装 OneBot。`events/persistence.py` 复用当前 Bot 已加载的事件模型，不需为普通消息逐平台实现编解码器。
+- 旧开关 `STRATEGY_ROUTER_PERSIST_ONEBOT` 已移除，使用过的部署请显式迁移为 `STRATEGY_ROUTER_PERSIST_EVENTS`。默认关闭，普通分发不需要安装 OneBot。`events/persistence.py` 复用当前 Bot 已加载的事件模型，不需为普通消息逐平台实现编解码器。不再为缺少适配器或事件模型标识的历史快照猜测协议。升级前请先处理待确认和待投递记录，无法还原的输入需要重发。
 
 ### 网关和代理
 
@@ -47,6 +47,18 @@
 | 时限 | 排队 30 秒，整轮执行 60 秒，Provider 预算 8 秒且含最多一次瞬时重试，租约 30 秒，按期续租。CPU 阻塞操作必须由业务自行隔离。 |
 | 取消 | `/route cancel` 不排业务队列。事务递增代次，使旧队列、未发回复和迟到写回失效。不能保证撤回正在发送的消息、已发生的调用和费用。 |
 | 多实例 | 必须共享数据库、租户、版本与路由配置。建议同一会话固定到同一实例，尤其是未开启原生事件暂存时。SQLite 只用于单实例开发。多机部署前要在目标数据库实测并发、故障切换与时钟偏差。 |
+
+## 排查日志
+
+使用宿主 NoneBot 的 `logger` 和日志级别，无需配置单独的日志文件。过滤 `strategy-router`，通过 `turn` 短号关联同一轮的记录。若只看到平台事件日志，请确认插件已启用，宿主日志级别允许 `INFO`，且消息已通过寻址与命令入口筛选。
+
+| 级别 | 典型记录 |
+| --- | --- |
+| `INFO` | 启动时的入口、Provider 类名和路由数；`decision`、`handler`、`delivery`、`turn`、`control` 和独立 `command` 的结果。粘性直达不产生 `decision`。 |
+| `WARNING` | 拒绝、超时、重试、待发或投递结果未知。 |
+| `ERROR` | 选路异常、业务异常类型、存储或恢复失败。 |
+
+示例：`strategy-router phase=handler result=done turn=12ab34cd56ef route=demo.lookup duration_ms=16`。插件自己的运行日志不写消息正文、用户标识、模型输入输出、密钥或异常原文。NoneBot、适配器、UniPerm 和业务插件的日志需分别检查。
 
 ## 数据、恢复与投递
 

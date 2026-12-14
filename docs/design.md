@@ -1,6 +1,6 @@
 # NoneBot2 策略路由插件设计方案
 
-`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.1
+`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.2
 
 本文记录首版架构、已实现的接口和验收目标。第 10 节列出实际文件，第 11 节区分本地验证与上线前验证。安装和运行见仓库 `README.md`，业务示例见 `docs/integration.md`，迁移与恢复见 `docs/operations.md`。
 
@@ -64,8 +64,8 @@ flowchart TB
     MD["providers/routing.md"] -.-> P
     P -->|RouteDecision| C
     C -->|业务输入复核后执行| X["RouteExecutor"]
-    X --> H["唯一命中的 Handler"]
-    H -->|RouteResult| C
+    X --> H["命中的 RouteMatcher · 本轮处理器链"]
+    H -->|托管回复或业务状态| C
     C -->|本地控制或业务结果| DB[("TaskStore · ORM")]
     S -.-> DB
     DB --> O["Outbox · 按序认领"]
@@ -104,11 +104,11 @@ NoneBot 负责接收适配器事件、匹配响应器、检查权限、注入依
 
 框架可能把重复的同名选项合并，故在执行前同时检查选项数和输入词数。混合、重复、缺参、多参和带附件的管理命令都不会触发操作。关闭 Alconna 自动回显，授权后才由 `get_help()` 根据声明和 Tarina 语言包生成帮助，不输出解析异常或用户输入。`CommandText` 只读取当前事件的 `get_plaintext()`，避免跨用户消息 ID 撞号时复用缓存；业务输入仍来自 `get_message()`。
 
-**自然消息入口**在 `events/messages.py`。`to_me()` 与 `Rule` 联合筛选，`Command()` 排除框架识别的命令。`Router.dispatch` 在鉴权、入队和读取绑定前，跳过宿主非空命令前缀、空前缀下 `TrieRule` 识别的命令及 Alconna 已注册的固定命令头；不尝试执行其他插件的命令解析器。自行匹配的正则、快捷方式和未注册裸词需宿主提前过滤或阻断。两种入口都通过 `events.submit` 进入 `Router.dispatch`，具体安装模式由 `lifecycle.install` 决定。
+**自然消息入口**在 `events/messages.py`。`to_me()` 与 `Rule` 联合筛选，`Command()` 排除框架识别的命令。`Router.dispatch` 在鉴权、入队和读取绑定前，跳过宿主非空命令前缀、空前缀下 `TrieRule` 识别的命令及 Alconna 已注册的固定命令头；不尝试执行其他插件的命令解析器。自行匹配的正则、快捷方式和未注册裸词需宿主提前过滤或阻断。两种入口都通过 `events.submit` 进入 `Router.dispatch`，插件入口 `__init__.py` 根据配置选择入口并注册 NoneBot 的启动和关闭钩子。启动时才冻结路由表，保证业务插件可以在导入时声明路由。
 
 **语言资源**与 `nonebot-plugin-alconna` 共用 Tarina。`i18n/.config.json` 将包名注册为 `nonebot_plugin_strategy_router`，翻译范围为 `strategy_router`；`lang.load()` 一次加载目录中的 `zh-CN.json` 与 `en-US.json`。静态文案通过模板生成的 `Lang.strategy_router` 取值，动态状态与错误键用 `lang.require()`。初始化结束时保留宿主原有语言，不另设 `LOCALE`，不创建第二个 `/lang` 命令。宿主切换语言后新生成的回复随之改变，已写入待发队列的文本不回译。确认、拒绝与继续从已注册语言包汇总，模型提示词和原生业务消息不受影响。
 
-默认关闭。启用后的默认模式 `mention` 安装自然消息与管理命令两个入口，普通消息须通过 `to_me()`；私聊策略按适配器验证。`command` 只安装管理命令，普通业务消息由宿主调用 `dispatch()`。`api_only` 不安装任何 Matcher。群里已有活动任务也不会消费未指向机器人的“好的”。
+默认关闭。启用后的默认模式 `mention` 安装自然消息与管理命令两个入口，普通消息须通过 `to_me()`；私聊策略按适配器验证。`command` 不安装自然消息入口，普通业务消息由宿主调用 `dispatch()`。`mention` 和 `command` 都可额外安装业务显式声明的 `cmd`。`api_only` 不安装任何 Matcher。群里已有活动任务也不会消费未指向机器人的“好的”。
 
 命令建议优先级 10，自然语言入口 90，均可按宿主调整。数字越小越早；同优先级可并发，不能用阻断保证同级互斥。原生 `on_message` 默认阻断，Router 的自然入口显式指定 `block=False`，排除已知命令前缀、机器人自身消息、通知、既无文本也无可处理附件的空事件。通过规则和权限且成功认领事件后才阻断后续传播。显式命令走独立匹配规则，不能再落入自然入口。已被其他插件消费的文本由宿主通过阻断或排除规则协调，不能假定框架自动知道谁已经回复。[1]
 
@@ -145,10 +145,10 @@ NoneBot 负责接收适配器事件、匹配响应器、检查权限、注入依
 | --- | --- | --- | --- |
 | `/route status`、`/route new`、`/route cancel` | Router 的 `on_alconna` | 只管理本插件的任务 | 通过 Router 的统一发送路径回复 |
 | 群内 @ 机器人或符合私聊策略的消息 | Router 内部的 NoneBot `on_message`，只在 `mention` 模式打开 | 已排除机器人自身、命令及无指向群消息的文本或附件消息 | 与命令入口共用 `TurnController` |
-| `kb.lookup` 等专家能力 | 业务插件用 `on_route` 声明路由响应器，不订阅全量平台事件 | 原生消息，按需附加任务上下文 | 返回结果，不发平台消息 |
+| `kb.lookup` 等专家能力 | 业务插件用 `on_route` 声明路由响应器，不订阅全量平台事件 | 原生消息，按需附加任务上下文 | `finish()` 暂存回复或返回业务结果，由入口或宿主投递 |
 | `/kb search` 等独立命令，可选 | 业务插件自己的窄匹配命令 | 显式调用，不经过模型选路 | 该命令负责回复；与路由入口复用业务服务及业务权限校验 |
 
-Router 不把事件再次交给 `handle_event`，不手动触发另一个 Matcher，也不以字符串拼出 `/kb` 命令。即使存在强绑定，下一条平台消息依然经过 Router 的入口；变的是任务负责人，不是消息监听器。专家无需用 `got` 或 `receive` 创建第二个等待响应器。输入不足时只返回 `need_input` 和待补字段。
+Router 不把事件再次交给 `handle_event`，不触发其他全局 Matcher，也不以字符串拼出 `/kb` 命令。即使存在强绑定，下一条平台消息依然经过 Router 的入口；变的是任务负责人，不是消息监听器。专家无需用 `got` 或 `receive` 创建第二个等待响应器。输入不足时只返回 `need_input` 和待补字段。
 
 独立业务命令由其自己的 Matcher 处理，不读写 Router 的前台任务，不把命令事件转入 `dispatch` 调用业务。对宿主已存在的宽匹配响应器，必须设置互斥规则或不同优先级，不承诺能阻止另一个同级插件自行发送。入口收到 `@机器人 /kb search` 时，应先按适配器去掉寻址段，再排除命令，不能再触发一次自然语言路由。
 
@@ -186,6 +186,7 @@ flowchart TB
     A -->|宿主 API| C["dispatch"]
     A -->|通知| D{"原生 on_notice 指定目标？"}
     A -->|请求或心跳| E["由原生流程处理"]
+    B -->|显式业务命令| BC["原生 on_command · 权限检查后单轮直达，不进入队列"]
     B -->|其他命令或未命中| E
     B -->|本插件管理命令| P["Alconna · 校验互斥并分派"]
     P --> C
@@ -233,7 +234,7 @@ flowchart TB
 | `permission_node`、`effect`、`context_scope` | 指定访问条件、只读或有副作用、可见历史和外发范围。写能力要求确认与幂等协议，首期默认不开放。 |
 | `timeout`、`resume_version` | 声明能力超时上限和可恢复的状态格式。答复由业务提供，不再交给 Provider 生成。 |
 
-`declare(spec, handler)` 重复传入完全相同的声明和函数对象时幂等。重复 `on_route`、重复绑定和同 ID 不同内容均报错。候选键由控制器生成，业务不能自定义。启动后使用不可变注册快照；首版变更需重启。版本不兼容的历史任务标记为不可恢复，不根据相似名称自动改绑。
+`declare(spec, handler)` 重复传入完全相同的声明和函数对象时幂等。重复 `on_route`、重复挂载同一函数和同 ID 不同内容均报错。候选键由控制器生成，业务不能自定义。启动后使用不可变注册快照；首版变更需重启。版本不兼容的历史任务标记为不可恢复，不根据相似名称自动改绑。
 
 ### 3.2 例子与结果解释
 
@@ -245,17 +246,15 @@ flowchart TB
 | `sales.explore` | `sticky` | 业务直接返回追问或分析结论，后续消息交给同一路由。 |
 | `form.collect` | `sticky` | 业务返回表单进度和缺失字段和补充提示。 |
 
-统一结果含 `status`、`display_text` 或 `data`、可选来源、缺失字段、任务摘要和恢复引用。`done` 完成；`working` 继续；`need_input` 等待用户；`out_of_scope` 申请换题；`failed` 返回可说明的失败。业务只返回建议，不得自行指定下一位负责人。一次性查询的 `need_input` 也会建立临时绑定，优先于 `none`，补齐后释放。`none` 不接受没有待补字段却无限期 `working` 的返回。
+执行器内部将普通回复归一为 `done`。可选的 `RouteResult` 含 `status`、`display_text` 或 `data`、可选来源、缺失字段、任务摘要和恢复引用。`done` 完成；`working` 继续；`need_input` 等待用户；`out_of_scope` 申请换题；`failed` 返回可说明的失败。业务只返回建议，不得自行指定下一位负责人。一次性查询的 `need_input` 也会建立临时绑定，优先于 `none`，补齐后释放。`none` 不接受没有待补字段却无限期 `working` 的返回。
 
 ### 3.3 业务侧保留 Matcher 的使用习惯
 
-以 `sales.explore` 为例：加载插件时，`on_route` 声明路由 ID、业务描述、UniPerm 节点 `sales.read`、接受的文本和表格文件、亲和策略 `sticky`。返回的 `RouteMatcher` 通过 `@sales.handle()` 绑定业务处理函数。启动校验后，注册表保存 `route_id → RouteSpec + handler`。只有在事件到达、选中并复核授权后才调用这个函数，不是再次调用 `on_route`。
+`on_route()` 为每个 `route_id` 创建独立的 `RouteMatcher` 子类，默认不向 NoneBot 全局注册监听器。显式声明 `cmd` 才额外由 `commands/direct.py` 注册原生 `on_command` 并转交命令参数。命令复用处理器，不经过分类、任务队列或待发箱。重复声明同一 ID、重复挂载同一函数、缺少处理函数都会报错。启动后冻结注册表，模型只看候选描述，不接触处理器、权限链或文件凭据。
 
-首版每条路由只有一个主处理函数。重复绑定、声明后缺少处理函数或同 ID 不同来源都在启动时报错。直接声明已有处理器与装饰器写法共用同一注册表。对模型只展示允许的候选标识、描述、适用边界和输入种类；处理函数、权限链和文件凭据留在本地。
+每个候选通过权限检查后创建本轮 Matcher 实例，独立合并默认状态和入口 `T_State`，运行原生 `rule`。命中并复核授权后，复用该实例、规则状态和依赖缓存，使用 `Matcher.simple_run()` 和 NoneBot `Dependent` 执行 `@sales.handle()` 注册的异步处理器。业务可按需声明 `Bot`、`Event`、`Matcher`、`T_State`、`EventMessage()`、`EventPlainText()` 和 `Depends()`，也可以不声明参数。仅需任务信息时再注入 `RouteContext`。同轮处理器按声明顺序执行，结束时释放依赖。用户、角色、场景和机器人信息来自 UniPerm 的 `PermContext` 与其 `session`；业务直接注入 `PermCtx`。事件 ID 和线程信息用于去重及隔离，不当作用户身份。歧义选择或换题确认后传入原始业务事件，不把确认词当成业务输入。
 
-**消息处理函数的最小签名是 `handle(message: Message)`。** `@sales.handle()` 只负责绑定函数，命中时框架把入口收到的适配器原生 `Message` 作为参数传入。业务不需要拆 `RouteContext`。需要会话能力时可声明 `handle(message: Message, *, ctx: RouteContext)`。可选上下文只携带本轮路由、任务、已授权历史、上轮待补信息、关联附件引用和取消状态，不代替消息。每次执行单独创建，不保存在共享注册对象中。
-
-`RouteMatcher` 不创建第二个原生消息监听器。消息 Handler 返回平台可展示的消息、文本或 `RouteResult`，由业务决定内容，框架只管理状态和投递。若需追问，返回 `need_input` 并释放执行槽。下一条有效消息作为新的 `message` 调用同一 Handler；上一轮内容只能从任务上下文取得，不拼到新消息里。独立通知处理函数使用 `handle(event: Event)`，不把 Notice 伪造成 Message。跨进程通知同样要求可无损恢复事件，否则只支持入口进程直接处理。
+普通业务直接 `await sales.finish(message)`，无需返回选路决定。`finish()` 结束处理链；普通无返回值的处理器会继续执行下一项。整条链没有回复则静默完成。兼容返回文本、原生 `Message` 或业务 `RouteResult`，非空返回值同样结束处理链。只有需要跨轮进度、补参、申请换题等额外信息时才需要显式结果。`need_input` 释放执行槽，下一条消息由队列重新调度，不拼接历史原文。
 
 ### 3.4 原生事件和通知如何接入
 
@@ -275,23 +274,24 @@ flowchart TB
 
 | NoneBot 能力 | 设计边界 |
 | --- | --- |
-| `Rule`、`Permission`、`priority`、`block`、`stop_propagation()` | 只在原始事件分发阶段生效。入口先判断规则和权限；`permission_node` 表示路由的 UniPerm 节点。路由执行时已无法追溯改变平台事件传播。 |
+| `rule`、`permission` | 先检查 UniPerm，再以原生权限和规则过滤候选；指定目标和粘性追问不能绕过。 |
+| `priority`、`block`、`stop_propagation()` | 生效于原始入口或显式快捷命令。路由执行时不能追溯改变平台事件传播。 |
 | `temp`、`expire_time`、`state` | 保留原生 Matcher 生命周期语义，不映射成任务过期时间。每轮状态与跨轮任务分开存储。 |
-| `Depends`、`Bot`、`Event`、`T_State`、原生多处理函数 | 原生入口照常使用。路由 Handler 使用原生消息或通知事件参数，可加 `RouteContext`；不跨队列复用原生依赖缓存、活跃数据库连接或 Matcher 实例。 |
-| `handle()`、`send()`、`finish()` | 业务路由保留 `handle()` 写法，通过 `RouteResult` 交还内容。原生直连入口可自行发消息。经 `dispatch` 时只指定一个发送方，不能两端同时发。 |
+| `Depends`、`Bot`、`Event`、`T_State`、原生多处理函数 | 入口与路由均可使用，路由单独建立本轮上下文；不跨队列复用原生依赖缓存、活跃数据库连接或 Matcher 实例。 |
+| `handle()`、`send()`、`finish()` | 路由 `send()` 暂存回复，`finish()` 结束处理链。每轮最多一条托管回复，不提供即时回执或适配器发送参数。`dispatch(send=False)` 只将内容交给宿主，不自行发送。 |
 | `receive()`、`got()`、`reject()`、`pause()` | 独立原生业务流程可以继续使用；路由会话用持久化槽位和 `need_input`，不创建并行等待同一用户下一条消息的临时 Matcher。 |
 
-如果业务必须完全保留 NoneBot 依赖注入和多阶段 Handler，就让原生 Matcher 负责整个交互，只把需要选路的一步交给 `dispatch`。若由 Router 持续接管，则不要再让原生 Matcher 等待下一条输入。两种模式可复用同一个业务服务。
+如果业务需要原生 `got()` 等跨事件等待能力，就让原生 Matcher 负责整个交互，只把需要选路的一步交给 `dispatch`。若由 Router 持续接管，则不要再让原生 Matcher 等待下一条输入。两种模式可复用同一个业务服务。
 
 ### 3.6 命中后如何交付原文和文件
 
-**入口消息是业务输入，Provider 只看另建的选路视图。** 在 Router 首次接收原生消息时，先保留 `event.get_message()` 的结果，再单独识别寻址、控制命令或提取分类文本。不得在该对象上删除、合并、替换消息段。普通消息中的换行、空白、@、引用、图片、文件和适配器扩展段均按原顺序交付；适配器或更早的入口已移除的字段不承诺恢复。[15]
+**入口消息是业务输入，Provider 只看另建的选路视图。** 在 Router 首次接收原生消息时，先保留原始 `Event`，再单独识别寻址、控制命令或提取分类文本。不得在该对象上删除、合并、替换消息段。普通消息中的换行、空白、@、引用、图片、文件和适配器扩展段均按原顺序交付；适配器或更早的入口已移除的字段不承诺恢复。[15]
 
-同进程正常调度保留入口原生消息，框架只读，处理函数如需修改应自行复制。跨进程或重启不能依赖对象身份，复用当前 Bot 的适配器包内已加载的 `Event` 子类，以 `model_dump` 和 NoneBot 的 `type_validate_python` 校验并还原等价原生消息，保留消息类型、段类型、顺序和数据。仅在可无损恢复且允许安全暂存时持久化该入队载荷，按轮次隔离，投递后按保留策略清理。无法安全保存或恢复的事件只能在原进程处理；发生故障时提示重发，绝不降级为纯文本或模型摘要继续执行。
+旧快照缺少 Bot、适配器、事件模块或模型标识时拒绝恢复，不猜测协议。同进程正常调度保留入口原生消息，框架只读，处理函数如需修改应自行复制。跨进程或重启不能依赖对象身份，复用当前 Bot 的适配器包内已加载的 `Event` 子类，以 `model_dump` 和 NoneBot 的 `type_validate_python` 校验并还原等价原生消息，保留消息类型、段类型、顺序和数据。仅在可无损恢复且允许安全暂存时持久化该入队载荷，按轮次隔离，投递后按保留策略清理。无法安全保存或恢复的事件只能在原进程处理；发生故障时提示重发，绝不降级为纯文本或模型摘要继续执行。
 
 | 数据 | 谁使用 | 约定 |
 | --- | --- | --- |
-| `message: Message` | 命中的消息 Handler | 入口原生消息，默认也是唯一的必需参数。附件段保持原样，不替换为路由器自定义对象。 |
+| `message: Message = EventMessage()` | 命中的消息 Handler | 按需注入的入口原生消息。附件段保持原样，不替换为路由器自定义对象。 |
 | `ctx`（可选） | 需要任务信息的业务 | 提供当前任务和已授权关联信息。不能覆盖、规范化或扩写 `message`。 |
 | `ctx.attachments`（可选） | 需要辅助读取文件的业务 | 按段索引关联的附件引用，作为辅助索引而非原消息的替代。上一轮待处理文件通过任务引用单独访问，不冒充本轮消息段。 |
 | `RouteState` | 当前选中的 Provider | 只提供允许的任务文本、必要的上下文和附件种类及数量，例如“表格 1 份，图片 1 张”。默认不含文件名、外链、平台文件 ID、下载凭据、二进制数据或文件内容。 |
@@ -311,9 +311,9 @@ sequenceDiagram
     participant A as 入口
     participant C as 调度与控制器
     participant P as Provider
-    participant H as 业务 Handler
+    participant H as 局部 RouteMatcher
     participant D as 存储与投递
-    A->>C: dispatch 原生 Message 与身份
+    A->>C: dispatch 原生 Event 与身份
     C->>D: 去重入队，取得队首租约并读取任务
     C->>C: 过滤候选，另建脱敏视图
     alt 本轮需要选路且存在候选
@@ -323,8 +323,8 @@ sequenceDiagram
         C->>C: 使用原任务，不调用 Provider
     end
     alt 目标明确、无需确认且复核通过
-        C->>H: 经 RouteExecutor 交付原生 Message
-        H-->>C: RouteResult 或可展示消息
+        C->>H: 交付原始 Event 并注入本轮依赖
+        H-->>C: finish 暂存回复、静默完成或返回业务状态
         C->>D: 条件提交任务、历史、轮次和待发项
         D-->>A: 按序返回已认领的回复
         A->>D: 发送后写回执或标记待核对
@@ -659,7 +659,7 @@ flowchart TB
 | `ENTRY` | `mention` | `command`、`mention`、`api_only`，详见 2.2。 |
 | `COMMAND` | `route` | 仅命令名，1–32 个单词字符或连字符。前缀由宿主 `COMMAND_START` 提供；旧部署可设为 `ai`。 |
 | `TENANT` | `default` | 会话隔离的宿主租户，不能为空。 |
-| `PERSIST_EVENTS` | `false` | 兼容旧名 `PERSIST_ONEBOT`。显式允许暂存可无损还原的原生消息事件，包含原始消息及可能敏感的段数据。关闭不代表禁用历史和待发文字存储。 |
+| `PERSIST_EVENTS` | `false` | 显式允许暂存可无损还原的原生消息事件，包含原始消息及可能敏感的段数据。关闭不代表禁用历史和待发文字存储。 |
 | `COMMAND_PRIORITY`、`MESSAGE_PRIORITY` | `10`、`90` | 命令与自然入口的正整数优先级。 |
 | `QUEUE_SIZE`、`SESSION_QUEUE_SIZE` | `128`、`3` | 进程额外等待容量、每会话额外等待容量。 |
 | `CONCURRENCY`、`PROVIDER_CONCURRENCY` | `16`、`8` | 每进程执行槽和分类槽。 |
@@ -690,7 +690,7 @@ flowchart TB
 
 - **最小上下文。** 跨插件只共享已声明的任务参数和必要摘要。历史、附件、群成员列表、平台令牌和权限链默认不外发。供应商切换前需要检查能力的外发许可，禁止将原有会话整包复制到另一个服务商。
 - **执行边界。** 只接受注册表中已有的执行器，用户消息和工具返回值均为业务数据。绑定不绕过权限检查；群内敏感操作拒绝或提示私聊重新发起，不能跨场景自动迁移任务。
-- **日志。** Router 调试日志记录轮次短号、阶段、结果码和耗时，进程内按阶段及状态计数。默认不记消息原文、完整模型输入输出和密钥。请求追踪在未明确启用前关闭，启用时单独验证脱敏与采样。
+- **日志。** Router 使用 NoneBot `logger`，`INFO` 显示启动、选路、处理和投递；拒绝、重试及异常分别使用 `WARNING` 或 `ERROR`。记录轮次短号、业务路由、阶段、结果码和耗时，进程内按阶段及状态计数。默认不记消息原文、完整模型输入输出和密钥。请求追踪在未明确启用前关闭，启用时单独验证脱敏与采样。
 - **试点指标（需由部署方采集）。** 分开统计选路请求数、强绑定直达率、拒识率、误切换率、用户主动纠正率、按阶段的 P95 耗时和每个成功任务的模型调用成本。强绑定直达率的分母只含有效强绑定的普通追问。误切换率以人工标注的延续轮次为分母，报告样本数，不以模型自评代替。
 - **删除。** 取消任务不会删除历史。遗忘确认后先禁止读取，再删除摘要、槽位、历史、未发送内容及关联缓存。最小去重标识可按保留期留存，不包含业务内容。过期内容在检索前过滤。
 
@@ -698,7 +698,7 @@ flowchart TB
 
 ### 10.1 当前仓库
 
-本项目采用 `src` 布局，插件入口在 `src/nonebot_plugin_strategy_router/__init__.py`。业务专家、独立的 `on_notice` 入口及第三方 Provider 由宿主提供。示例见 `README.md`、`docs/integration.md`；运行边界和回执核对流程见 `docs/operations.md`。
+本项目采用 `src` 布局，插件入口在 `src/nonebot_plugin_strategy_router/__init__.py`。业务专家、独立的 `on_notice` 入口及第三方 Provider 由宿主提供。示例见 `examples/README.md`、`docs/integration.md`；运行边界和回执核对流程见 `docs/operations.md`。
 
 ### 10.2 实现文件树
 
@@ -713,10 +713,15 @@ nonebot-plugin-strategy-router/
 │   ├── design.md
 │   ├── integration.md
 │   └── operations.md
+├── examples/
+│   ├── README.md
+│   ├── local_rules.py
+│   └── route_demo.py
 ├── src/
 │   └── nonebot_plugin_strategy_router/
 │       ├── commands/
-│       │   └── __init__.py
+│       │   ├── __init__.py
+│       │   └── direct.py
 │       ├── events/
 │       │   ├── __init__.py
 │       │   ├── attachments.py
@@ -792,14 +797,17 @@ nonebot-plugin-strategy-router/
 │   ├── test_conversation.py
 │   ├── test_delivery.py
 │   ├── test_evaluation.py
+│   ├── test_examples.py
 │   ├── test_gateways.py
 │   ├── test_i18n.py
 │   ├── test_lifecycle.py
+│   ├── test_matcher.py
 │   ├── test_message.py
 │   ├── test_migrations.py
 │   ├── test_permission.py
 │   ├── test_plugin.py
 │   ├── test_registry.py
+│   ├── test_route_options.py
 │   ├── test_routing.py
 │   ├── test_scheduler.py
 │   └── test_store.py

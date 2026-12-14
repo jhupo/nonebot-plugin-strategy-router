@@ -3,6 +3,7 @@ import time
 from dataclasses import replace
 
 from nonebot.adapters import Bot, Event
+from nonebot.typing import T_State
 from sqlalchemy.exc import SQLAlchemyError
 
 from .errors import ProviderError, Rejected, StaleTurn
@@ -49,7 +50,7 @@ class Router:
                 event_id="list"
             ):
                 return ()
-            return tuple([b.spec for b in self.registry.snapshot() if await access.permits(b.spec)])
+            return tuple([b.spec for b in self.registry.snapshot() if await access.permits(b)])
         except Exception as exc:
             self.metrics.record("list_routes", type(exc).__name__)
             return ()
@@ -66,12 +67,13 @@ class Router:
         send=False,
         accepted=None,
         replay=None,
+        state=None,
     ):
         if not self.config.strategy_router_enabled or self.scheduler.closed:
             return TurnResult("disabled")
         started = time.monotonic()
         try:
-            request = capture(event, target=route_id)
+            request = capture(event, target=route_id, state=state)
             if command:
                 from .commands import from_text
 
@@ -91,15 +93,18 @@ class Router:
             if not await access.authenticate(
                 request.command + ":" + request.text + ":" + str(request.attachments), event_id
             ):
+                self.metrics.record("admission", "denied", start=started)
                 return TurnResult("denied")
             identity = access.identity
             if replay and (identity.scope != replay.scope or identity.event_key != replay.id):
+                self.metrics.record("admission", "denied", start=started)
                 return TurnResult("denied")
             if request.notice:
                 send = False
             if request.command == "invalid":
                 from .commands import command as controls
 
+                self.metrics.record("control", "invalid", start=started)
                 if accepted:
                     accepted()
                 return await self.respond(
@@ -110,6 +115,7 @@ class Router:
                 )
             if request.command in ("cancel", "tasks", "status"):
                 result = await self.tasks.immediate(access, request.command, accepted)
+                self.metrics.record("control", result.status, start=started)
                 return await self.respond(bot, event, result, send)
             payload = encode(
                 bot,
@@ -123,16 +129,24 @@ class Router:
                 payload["event_id"] = event_id
 
             async def execute(claim, stop):
-                return await self._execute(claim, stop, access, request, payload, send)
+                before = claim.pending
+                try:
+                    return await self._execute(claim, stop, access, request, payload, send)
+                finally:
+                    if not claim.committed:
+                        self.controller.prompts.rollback(claim, before)
 
             result = await self.scheduler.run(
                 identity, execute, payload=payload, replay=replay, accepted=accepted
             )
-            self.metrics.record("turn", result.status, turn=result.turn_id, start=started)
+            self.metrics.record(
+                "turn", result.status, turn=result.turn_id, route=result.route_id, start=started
+            )
             if result.status == "timeout" and result.message and send:
                 return await self.respond(bot, event, result, send)
             return result
         except Rejected as exc:
+            self.metrics.record("admission", exc.status, start=started)
             return await self.respond(
                 bot,
                 event,
@@ -140,6 +154,7 @@ class Router:
                 send and event.get_type() == "message",
             )
         except (TypeError, ValueError):
+            self.metrics.record("admission", "invalid", start=started)
             return TurnResult("invalid")
         except SQLAlchemyError:
             self.metrics.record("failure", "storage")
@@ -156,7 +171,8 @@ class Router:
     async def _execute(self, claim, stop, access, request, payload, send):
         pending_before = claim.pending
         try:
-            result = await self.controller.handle(claim, access, request, stop)
+            async with access.matches.stack:
+                result = await self.controller.handle(claim, access, request, stop)
         except StaleTurn:
             raise
         except Rejected as exc:
@@ -164,11 +180,12 @@ class Router:
                 claim.pending = None
             result = TurnResult(exc.status, t(exc.key))
         except ProviderError:
+            self.metrics.record("failure", "provider_error", turn=claim.turn.id)
             result = TurnResult("provider_error", msg.error.provider())
         except SQLAlchemyError:
             raise
         except Exception as exc:
-            self.metrics.record("failure", type(exc).__name__, turn=claim.turn.id)
+            self.metrics.record("failure", type(exc.__cause__ or exc).__name__, turn=claim.turn.id)
             result = TurnResult("failed", msg.error.failed())
         if stop.is_set() or asyncio.current_task().cancelling():
             raise StaleTurn
@@ -176,7 +193,10 @@ class Router:
         new_prompt = claim.pending and (
             not pending_before or pending_before["token"] != claim.pending["token"]
         )
-        if new_prompt and send:
+        if new_prompt and result.status not in {"confirm", "ambiguous", "clarify"}:
+            # A rule dependency may fail on exit after a prompt was staged.
+            self.controller.prompts.rollback(claim, pending_before)
+        elif new_prompt and send:
             claim.pending = {**claim.pending, "ready": False, "prompt": claim.turn.id}
         await self.store.commit(claim, result, deliver=send, target=payload)
         self.controller.prompts.committed(claim, pending_before)
@@ -187,16 +207,18 @@ class Router:
                 return await access.bot.send(access.event, message)
 
             status = await deliver(self.store, claim.turn.id, sender, result.message)
-            self.metrics.record("delivery", status, turn=result.turn_id)
+            self.metrics.record("delivery", status, turn=result.turn_id, route=result.route_id)
             result = replace(result, delivery=status)
         return result
 
-    @staticmethod
-    async def respond(bot, event, result, send):
+    async def respond(self, bot, event, result, send):
         if send and result.message is not None:
             try:
                 await bot.send(event, result.message)
             except Exception:
+                self.metrics.record(
+                    "delivery", "unknown", turn=result.turn_id, route=result.route_id
+                )
                 return replace(result, status="delivery_unknown", delivery="unknown")
             return replace(result, delivery="sent")
         return result
@@ -210,6 +232,7 @@ async def dispatch(
     event_id: str | None = None,
     send: bool = False,
     command: bool = False,
+    state: T_State | None = None,
 ) -> TurnResult:
     """Submit a trusted native event. By default the host owns the reply."""
     from .lifecycle import runtime
@@ -225,6 +248,7 @@ async def dispatch(
         event_id=event_id,
         send=send,
         command=command,
+        state=state,
     )
 
 

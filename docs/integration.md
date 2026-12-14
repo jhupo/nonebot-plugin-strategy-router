@@ -2,7 +2,65 @@
 
 ## 1. 注册业务，不重复监听消息
 
-先在业务插件顶层调用 `require("nonebot_plugin_strategy_router")`，再从包根导入 API。路由在启动时冻结，修改声明或更换 Provider 需要重启。`on_route()` 不是 NoneBot 的 `on_message()`，不会新增全局监听器。原生 Matcher 的 `Rule`、依赖注入和阻断行为只属于入口。
+先在业务插件顶层调用 `require("nonebot_plugin_strategy_router")`，再从包根导入 API。路由在启动时冻结，修改声明或更换 Provider 需要重启。`on_route()` 返回一个局部的 NoneBot `Matcher` 子类。它不额外监听全局消息；只有被选中并通过鉴权时，Router 才用原始事件运行它。自然语言入口负责全局优先级和阻断；路由可以额外声明自己的 `rule` 与 `permission`。业务处理器使用 NoneBot 的依赖注入。
+
+```python
+from nonebot import require
+from nonebot.adapters import Event, Message
+from nonebot.params import EventMessage
+
+require("nonebot_plugin_strategy_router")
+from nonebot_plugin_strategy_router import on_route
+from uniperm import NodeSpec, declare as declare_node
+
+declare_node(NodeSpec("demo.read", description="Read demo messages"))
+demo = on_route("demo.count", "Count message segments", permission_node="demo.read")
+
+@demo.handle()
+async def count(event: Event, message: Message = EventMessage()):
+    await demo.finish(f"{event.get_type()}: {len(message)} segments")
+```
+
+- `Bot`、`Event`、`Matcher`、`T_State`、`EventMessage()`、`EventPlainText()`、`Depends()` 均按需使用。多个 `@demo.handle()` 按声明顺序执行；同轮共享状态和依赖缓存，不沿用全局入口或上一轮的实例。
+- `await demo.finish(message)` 暂存回复并终止处理链；`await demo.finish()` 只终止。普通函数无返回值时继续下一个处理器，全部运行结束且没有回复就静默完成。无需 `ctx` 或 `RouteResult`。
+- `await demo.send(message)` 暂存回复但不终止。每轮最多一条托管回复，不支持适配器发送选项或即时回执；不要再 `finish(另一条消息)` 或返回第二条结果。Router 复核权限、取消并提交后才投递。直接调用 `bot.send()` 会绕过这些保护。
+
+### 注册参数与独立命令
+
+`route_id`、`description` 和 `permission_node` 描述业务能力，不是命令名。无需手动拼命令，也不把普通消息发回 `handle_event()`。以下示例假设已声明 `demo.read`：
+
+```python
+from nonebot.adapters import Event, Message
+from nonebot.params import EventMessage
+from nonebot.typing import T_State
+from uniperm import PermCtx
+from nonebot_plugin_strategy_router import on_route
+
+async def eligible(event: Event, state: T_State) -> bool:
+    state["kind"] = event.get_type()
+    return state["kind"] == "message"
+
+lookup = on_route(
+    "demo.lookup", "Look up a product", permission_node="demo.read",
+    rule=eligible, state={"label": "Lookup"},
+    cmd=("stock", "read"), aliases={"lookup"}, force_whitespace=True,
+    priority=20, block=True,
+)
+
+@lookup.handle()
+async def handle(user: PermCtx, state: T_State, message: Message = EventMessage()):
+    await lookup.finish(f"{state['label']} ({user.scene_type}): {len(message)} segments")
+```
+
+- **自然消息**：先检查 UniPerm 节点、原生 `permission` 和 `rule`，未通过的候选不交给 Provider。显式直达、粘性追问也检查权限和规则。`handlers` 可预置异步处理器，随后用 `@lookup.handle()` 追加。`_depth` 供包装函数修正源码位置。
+- **原样交付**：同进程使用收到的 Bot、Event 和原生消息，不以 `ctx.text` 替代。`state=` 设置默认值；入口 `T_State` 按候选浅拷贝，规则写入传给命中处理器。宿主也可用 `dispatch(bot, event, state=state)` 传入。对象值按引用保留，请勿修改共享嵌套对象。入口状态不写入事件快照，重启恢复时需由规则重新建立。
+- **独立命令**：仅设置 `cmd` 时额外注册原生 `on_command`。`cmd`、`aliases`、`force_whitespace`、`rule`、`permission`、`state`、`priority`、`block`、`temp` 和 `expire_time` 使用 NoneBot 语义。命令前缀和分隔符来自宿主。示例在默认前缀和分隔符下支持 `/stock.read red`、`/lookup red`。`EventMessage()` 保留命令头；命令入口可通过 `Command()`、`CommandArg()` 读取解析结果。自然消息没有命令时，两者返回 `None`，建议使用可选类型。直接调用 `dispatch()` 和恢复待确认消息时，若缺少命令状态，路由会在规则执行前调用 NoneBot 的 `TrieRule` 补齐。
+- **命令边界**：业务命令必须通过 `router.use` 和业务权限检查，直接运行同一处理链，不进入 Provider、对话队列、历史或待发箱，不受 `/route cancel` 取消。该入口只接受单轮 `done` 或 `failed`；如要保持多轮，使用自然消息。注册前按宿主 `COMMAND_START` 和 `COMMAND_SEP` 展开命令及别名；与已有 NoneBot 命令前缀完全相同或声明内重复时抛出 `ValueError`，不会留下半注册路由。无法预判后加载插件或独立解析器的命令，请避免重名。插件关闭或 `api_only` 不安装快捷命令。
+- **用户信息**：`PermCtx` 是 UniPerm 原生依赖，提供 `user_id`、`user_name`、`scene_id`、`scene_type`、`roles` 和 `session`。角色和用户信息只用于本地判断，Router 不自动放入 Provider 输入或日志。
+
+### 需要多轮任务时
+
+`RouteDecision` 是 Provider 的选路决定。`RouteResult` 是可选的业务执行结果，用于声明待补字段、继续任务等；它不能指定下一位处理者。下面的业务在缺少文件时追问，收到文件后保持任务，用户发 `end` 时结束。
 
 ```python
 from nonebot import require
@@ -32,11 +90,11 @@ async def inspect_report(message: Message, *, ctx: RouteContext):
     return RouteResult(f"Received {len(files)} files. Contents have not been read.", "working")
 ```
 
-只需原文时用 `async def handle(message: Message)`。若已有异步函数，可用 `declare(RouteSpec(...), handle)` 绑定；同 ID、同声明、同函数重复调用 `declare` 幂等。每个 ID 只能绑定一个函数。`requires` 填运行所需的可导入模块名。`revision` 或 `resume_version` 变化会阻止恢复旧任务。
+原有的首参数 `message: Message` 和直接返回 `str`、`Message` 或 `RouteResult` 的写法仍可用；非空返回值会结束处理链。若已有异步函数，可用 `declare(RouteSpec(...), handle)` 绑定；同 ID、同声明、同函数重复调用 `declare` 幂等。一个 ID 只能声明一次，同一处理函数不能重复挂载。`requires` 填运行所需的可导入模块名。`revision` 或 `resume_version` 变化会阻止恢复旧任务。
 
 ### 输入与回复
 
-- **第一参数**：消息事件传入 `event.get_message()`，保留空白、换行、引用、@ 和附件段。入口前被适配器处理掉的内容无法找回。请按只读使用，修改前自行复制。`ctx.text` 来自 `event.get_plaintext().strip()`，不应用它代替完整消息。管理命令不会传给 Handler。
+- **原生消息**：`EventMessage()` 注入 `event.get_message()`。歧义选择或换题确认后，`Event` 和消息都来自待确认的原始事件，而非确认词。消息保留空白、换行、引用、@ 和附件段。入口前被适配器处理掉的内容无法找回。请按只读使用，修改前自行复制。`ctx.text` 来自 `event.get_plaintext().strip()`，不应用它代替完整消息。管理命令不会传给 Handler。
 - **附件**：`ctx.attachments` 提供 `index`、`kind`、`segment`、`previous`。用户先传文件后说明用途时，上一轮引用标为 `previous=True`，索引指向上一条消息；没有 `ctx` 的 Handler 会要求同条重发。`max_bytes`、`formats` 只检查段元数据，声明限制但元数据缺失会拒绝。`expires_at` 为 Unix 秒。下载权限、实际类型、内容检查与存储由业务负责。Router 不自动访问链接。
 - **上下文**：`ctx.task_id` 跨轮稳定；`ctx.turn_id` 标识本轮。`history` 最多含本任务最近 20 条记录，`missing`、`summary`、`resume_ref` 来自业务上一次返回。长任务应响应协程取消并检查 `ctx.cancelled.is_set()`。不要把用户状态放在共享 Handler 或 Provider 实例上。
 - **结构化数据**：`input_schema` 和 `result_schema` 接受 Pydantic 模型类。业务自行解析后调用 `ctx.validate_input(data)`；返回 `done` 时校验 `RouteResult.data`。`data`、`sources` 只交给调用者，不作为聊天文本发送。
@@ -45,7 +103,7 @@ async def inspect_report(message: Message, *, ctx: RouteContext):
 
 ## 2. 自有入口、通知与发送责任
 
-默认 `mention` 使用 `on_message(rule=to_me() & Rule(...))` 接收普通消息，管理命令单独使用 `nonebot_plugin_alconna.on_alconna()`。`command` 只注册管理入口；宿主已有自然消息入口时可用它。`api_only` 不注册任何入口，由宿主独立完成匹配和依赖解析。
+默认 `mention` 使用 `on_message(rule=to_me() & Rule(...))` 接收普通消息，管理命令单独使用 `nonebot_plugin_alconna.on_alconna()`。`command` 安装管理命令和显式声明的业务命令，不安装自然消息入口；宿主已有自然消息入口时可用它。`api_only` 不注册任何入口，由宿主独立完成匹配和依赖解析。
 
 `await list_routes(bot, event)` 只列可见的 `RouteSpec`。`await dispatch(bot, event)` 自动选择；指定 `route_id` 则跳过分类，但仍需核权并检查输入。宿主希望处理控制命令时，可明确传入 `command=True` 按宿主前缀识别 `/route`，不可同时指定 `route_id`。传入可信的适配器事件，不要拼造身份。
 
@@ -76,7 +134,7 @@ async def forward(bot: Bot, event: GroupUploadNoticeEvent):
 
 通知必须有可解析主体、明确目标和稳定事件 ID，Handler 接收的是原生 `Event`，不选路、不建立消息任务、不自动发信。群文件上传通知不等同于上一节的消息文件段。心跳和请求事件不进入 Router。
 
-普通 `dispatch` 默认 `send=False`，宿主处理 `TurnResult.message`。设置 `send=True` 后不要再自行发送。`status` 是业务或控制结果；`delivery` 单独报告 `sent`、`pending`、`held`、`unknown`、`cancelled`，无发送时通常为 `None`。原生 Matcher 的 `finish()`、`got()`、`reject()` 不属于路由 Handler，多轮用 `RouteResult` 表达。
+普通 `dispatch` 默认 `send=False`，宿主处理 `TurnResult.message`。设置 `send=True` 后不要再自行发送。`status` 是业务或控制结果；`delivery` 单独报告 `sent`、`pending`、`held`、`unknown`、`cancelled`，无发送时通常为 `None`。即使用了 `demo.finish()`，`send=False` 也只返回回复。路由内不要用 `got()`、`receive()`、`reject()` 或 `pause()` 等待下一条事件；需要跨轮补参时用 `need_input`，由 Router 继续管理队列与权限。
 
 ## 3. 扩展选路 Provider
 

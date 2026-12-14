@@ -4,16 +4,20 @@
 
 例如用户先说“分析上周销售”，再说“按城市拆分”。如果销售业务返回 `working` 并声明 `sticky`，第二条会直接交给同一任务，不再请求模型。用户可以用 `/route new` 换题、`/route resume` 恢复或 `/route cancel` 取消。
 
-**版本 `0.1.1`，默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
+**v0.1.2，默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
 
-[业务与 Provider 接入](docs/integration.md) · [部署、迁移与恢复](docs/operations.md) · [架构与流程图](docs/design.md) · [配置模板](.env.example) · [更新记录](CHANGELOG.md)
+[离线示例](examples/README.md) · [业务与 Provider 接入](docs/integration.md) · [部署、迁移与恢复](docs/operations.md) · [架构与流程图](docs/design.md) · [配置模板](.env.example) · [更新记录](CHANGELOG.md)
+
+运行日志使用 NoneBot 的 `logger`，搜索 `strategy-router` 可查看启动、选路、业务处理和投递结果。参见[排查日志](docs/operations.md#排查日志)。
 
 ## 在已有 NoneBot 项目中试用
 
-1. 在宿主的 Python 环境中，从 GitHub 标签安装。示例使用 SQLite 和 OneBot V11；若宿主已有其他驱动，按需省略 extras。必须安装 Git，因为 [UniPerm](https://github.com/jhupo/nonebot-plugin-uniperm) 固定到 v0.2.0 的 Git 提交。
+想直接跑通自然消息、快捷命令和多轮文件补参？使用[完整示例](examples/README.md)，无需模型密钥。下文是另一种最小接入方式，二选一即可。
+
+1. 在宿主的 Python 环境中安装 `v0.1.2`。示例使用 SQLite 和 OneBot V11；若宿主已有其他驱动，按需省略 extras。必须安装 Git，因为 [UniPerm](https://github.com/jhupo/nonebot-plugin-uniperm) 固定到 v0.2.0 的 Git 提交。
 
    ```shell
-   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.1.1"
+   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.1.2"
    ```
 
 2. 在宿主插件列表加载 `nonebot_plugin_strategy_router` 和业务插件。Router 会 `require()` Alconna、Uninfo、ORM、`uniperm`。宿主负责注册适配器和配置数据库。建议先保持关闭，在宿主根目录按[迁移说明](docs/operations.md)执行 `nb orm upgrade` 和 `nb orm check`。
@@ -23,21 +27,21 @@
    ```python
    from nonebot import require
    from nonebot.adapters import Message
+   from nonebot.params import EventMessage
 
    require("nonebot_plugin_strategy_router")
-   from nonebot_plugin_strategy_router import RouteContext, RouteResult, on_route
+   from nonebot_plugin_strategy_router import on_route
    from uniperm import NodeSpec, declare
 
    declare(NodeSpec("demo.read", description="Read demo tasks"))
-   demo = on_route("demo.session", "Multi-turn demo", permission_node="demo.read", affinity="sticky")
+   demo = on_route("demo.echo", "Echo demo", permission_node="demo.read")
 
    @demo.handle()
-   async def handle(message: Message, *, ctx: RouteContext):
-       # message is the native payload; ctx.text is a separate working view.
-       if ctx.text == "end":
-           return "Demo complete."
-       return RouteResult(f"Task {ctx.task_id[:10]}: {len(ctx.history)} previous turns.", "working")
+   async def handle(message: Message = EventMessage()):
+       await demo.finish(message)
    ```
+
+   和 `on_message()` 一样，按需声明参数即可，不必返回路由结果。区别是 `on_route()` 不订阅全局消息，只有选中这条路由时才执行。`finish()` 结束本轮，回复由 Router 在复核权限和取消状态后投递。需要追问或保持任务时，再看[多轮示例](docs/integration.md#需要多轮任务时)。
 
 4. 选择一个 Provider。只想离线试用时，在宿主可导入路径创建 `local_rules.py`：
 
@@ -47,7 +51,7 @@
    class Provider(BaseProvider):
        async def decide(self, *, state, options):
            for key, option in options.items():
-               if option.description == "Multi-turn demo" and "demo" in state.text:
+               if option.description == "Echo demo" and "demo" in state.text:
                    return RouteDecision.matched(key)
            return RouteDecision.no_match()
    ```
@@ -61,9 +65,11 @@
 
    也可以选用 `openai` 或 `jev`，配置见下方。只初始化所选实现，不跨供应商回退。
 
-5. 重启宿主。通过 UniPerm 向测试主体分别授予 `router.use`、`demo.read`。在私聊或群内明确指向机器人，依次发送 `demo`、`continue`、`end`。前两条应显示同一任务号，第二条不触发分类。若没有响应，先检查 `/perm check router.use` 和 `/perm check demo.read`。
+5. 重启宿主。通过 UniPerm 向测试主体分别授予 `router.use`、`demo.read`。在私聊或群内明确指向机器人，发送 `demo hello`，应只收到一次 `demo hello`。若没有响应，先检查 `/perm check router.use` 和 `/perm check demo.read`。
 
 ## 消息入口
+
+`on_route()` 默认只注册自然语言能力。它接受 NoneBot 的 `rule`、`permission`、`handlers` 和 `state`。业务还可以显式传 `cmd=` 注册一条独立的 `on_command()` 快捷命令，复用同一处理器。命令不选路、不改变对话任务。见[注册参数与独立命令](docs/integration.md#注册参数与独立命令)。业务要读取身份时直接注入 UniPerm 的 `PermCtx`。
 
 **直接发需求，不要加命令前缀。** 例如发“分析上周销售”，再发“按城市拆分”。要显式换题，先发 `/route new`，收到提示后另发“杭州明天天气如何”。命令只管理任务，既不交给分类模型，也不交给当前绑定的业务。普通的 `cancel` 或“取消订单”不是管理命令。
 
@@ -71,13 +77,13 @@
 
 插件回复跟随 Alconna 使用的 Tarina 当前语言，不再单独配语言。若宿主已启用 Alconna 的 `lang` 内置插件，可用 `/lang list nonebot_plugin_strategy_router` 查看语言包、`/lang switch zh-CN` 或 `/lang switch en-US` 切换。切换影响共享 Tarina 的整个进程，不是个人语言偏好。管理动作名固定，确认和拒绝同时接受中英文，不改写业务消息。
 
-[入口安装](src/nonebot_plugin_strategy_router/lifecycle.py)按模式注册[命令入口](src/nonebot_plugin_strategy_router/commands/__init__.py)和[自然消息入口](src/nonebot_plugin_strategy_router/events/messages.py)。Matcher 使用 `Option`、`Args` 和 `@route.assign()` 解析并分派操作；`dispatch(command=True)` 复用同一份 Alconna 声明。模型只看[共享分类规则](src/nonebot_plugin_strategy_router/providers/routing.md)和过滤后的输入，参见[输入输出契约](docs/integration.md#4-分类输入与输出)。
+[插件入口](src/nonebot_plugin_strategy_router/__init__.py)按模式注册[命令入口](src/nonebot_plugin_strategy_router/commands/__init__.py)和[自然消息入口](src/nonebot_plugin_strategy_router/events/messages.py)。Matcher 使用 `Option`、`Args` 和 `@route.assign()` 解析并分派操作；`dispatch(command=True)` 复用同一份 Alconna 声明。模型只看[共享分类规则](src/nonebot_plugin_strategy_router/providers/routing.md)和过滤后的输入，参见[输入输出契约](docs/integration.md#4-分类输入与输出)。
 
 | 模式 | 行为 |
 | --- | --- |
 | `mention` | 启用后的默认模式。`on_message()` 接收 `to_me()` 的非命令消息，`on_alconna()` 只处理下表中的管理命令。补参和确认直接回复。 |
-| `command` | 只安装 Alconna 管理入口，普通消息由宿主自行调用 `dispatch()`。 |
-| `api_only` | 不注册这两种入口；宿主自行使用 `dispatch()`，不会自动解析 `/route` 子命令。 |
+| `command` | 安装管理命令和业务显式声明的快捷命令，普通消息由宿主自行调用 `dispatch()`。 |
+| `api_only` | 不注册任何消息与命令入口；宿主自行使用 `dispatch()`，不会自动解析 `/route` 子命令。 |
 
 发送 `/route` 或 `/route --help` 查看按当前语言生成的帮助。每条消息只允许一个操作；组合、重复操作及附带文件的命令不会执行。命令名可配置，前缀跟随宿主 `COMMAND_START`。
 

@@ -40,7 +40,6 @@ class Config(BaseModel):
     strategy_router_entry: Literal["command", "mention", "api_only"] = "mention"
     strategy_router_command: str = Field(default="route", pattern=r"^[\w-]+$", max_length=32)
     strategy_router_persist_events: bool = False
-    strategy_router_persist_onebot: bool | None = Field(default=None, exclude=True, repr=False)
     strategy_router_tenant: str = Field(default="default", min_length=1)
     strategy_router_jev_min_prob: float = Field(default=0.75, ge=0, le=1)
     strategy_router_jev_min_margin: float = Field(default=0.15, ge=0, le=1)
@@ -64,9 +63,6 @@ class Config(BaseModel):
         if not isinstance(values, dict):
             return values
         values = values.copy()
-        legacy = values.pop("strategy_router_persist_onebot", None)
-        if legacy is not None:
-            values.setdefault("strategy_router_persist_events", legacy)
         path = values.get("strategy_router_provider", "~openai")
         if path in ("openai", "jev"):
             path = values["strategy_router_provider"] = "~" + path

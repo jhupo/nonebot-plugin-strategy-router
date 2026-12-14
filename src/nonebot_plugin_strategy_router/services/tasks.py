@@ -41,7 +41,7 @@ class TaskService:
                 lines.append(t("warning." + interrupted))
         for task in tasks:
             binding = self.registry.get(task.route)
-            if binding and await access.permits(binding.spec):
+            if binding and await access.permits(binding):
                 lines.append(f"{task.id[:10]} · {task.route} · {t('status.' + task.status)}")
         return TurnResult(action, "\n".join(lines[:30]) or msg.task.none())
 

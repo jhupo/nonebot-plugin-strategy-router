@@ -78,15 +78,24 @@ def test_stored_event_boundaries(bot, event):
     assert encode(object(), e, capture(e), True) is None
 
 
-def test_legacy_event_uses_adapter_model(bot, event):
+@pytest.mark.parametrize("field", ["bot", "adapter", "module", "model"])
+def test_snapshot_requires_explicit_identity(bot, event, field):
+    e = event()
+    data = encode(bot, e, capture(e), True)
+    del data[field]
+    with pytest.raises(ValueError):
+        decode(bot, data)
+
+
+@pytest.mark.parametrize("metadata", [{}, {"codec": "legacy"}])
+def test_legacy_event_is_not_guessed(bot, event, metadata):
     import nonebot
     from nonebot.adapters.onebot.v11 import Adapter, Bot
 
-    live = Bot(nonebot.get_adapter(Adapter), bot.self_id)
-    e = event()
-    data = {"group": False, "bot": bot.self_id, "event": e.model_dump(mode="json")}
-    assert decode(live, data).get_message() == e.message
-    assert decode(live, {**data, "codec": "onebot_v11"}).get_message() == e.message
+    bot = Bot(nonebot.get_adapter(Adapter), bot.self_id)
+    data = {"group": False, "bot": bot.self_id, "event": event().model_dump(mode="json")}
+    with pytest.raises(ValueError):
+        decode(bot, {**data, **metadata})
 
 
 def test_non_adapter_models_are_not_loaded(bot, event):

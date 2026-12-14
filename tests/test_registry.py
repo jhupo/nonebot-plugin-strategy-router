@@ -20,7 +20,7 @@ def test_declaration(monkeypatch):
     with pytest.raises(ValueError):
         on_route("weather", "duplicate", permission_node="router.use")
     reg.freeze()
-    assert reg.get("weather").handler is handle
+    assert reg.get("weather").handlers[0].call is handle
     with pytest.raises(RuntimeError):
         reg.add(item.spec)
 
@@ -47,4 +47,4 @@ def test_failed_declaration_can_be_corrected(monkeypatch):
         matcher.declare(spec, broken)
     assert matcher.declare(spec, valid) is valid
     reg.freeze()
-    assert reg.get("demo").handler is valid
+    assert reg.get("demo").handlers[0].call is valid

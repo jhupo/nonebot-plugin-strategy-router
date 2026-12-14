@@ -15,24 +15,26 @@ from ..types import RouteContext, RouteResult, TurnResult
 from .selection import compatible, version
 
 
-async def check(access, binding, task=None):
+async def check(access, binding, task=None, *, event=None):
     if not binding or (task and version(binding.spec) != task.revision):
         raise Rejected("unavailable", "route.unavailable")
-    if not await access.recheck() or not await access.permits(binding.spec):
+    if not await access.recheck() or not await access.permits(binding, event):
         raise Rejected("denied", "route.denied")
 
 
-async def invoke(binding, request, ctx):
-    kwargs = {"ctx": ctx} if binding.with_context else {}
+async def invoke(matcher, bot, request, ctx, stack, cache):
+    binding = type(matcher)
     async with asyncio.timeout(binding.spec.timeout) as deadline:
         try:
-            result = await binding.handler(request.payload, **kwargs)
+            # Close rule and handler dependencies before staging any task or reply.
+            async with stack.pop_all() as resources:
+                result = await matcher.execute(bot, request.event, ctx, resources, cache)
         except Exception as exc:
             # A handler exception is never a router command or a user-facing error.
             raise RuntimeError("Route handler failed") from exc
     if deadline.expired():
         raise TimeoutError
-    if isinstance(result, (str, Message)):
+    if result is None or isinstance(result, (str, Message)):
         result = RouteResult(result)
     if not isinstance(result, RouteResult):
         raise TypeError("Expected RouteResult, Message or str")
@@ -52,12 +54,16 @@ class RouteExecutor:
         self.prompts = prompts
 
     async def execute(self, claim, access, request, stop, binding, task, *, rerouted=False):
-        await check(access, binding, task)
+        await check(access, binding, task, event=request.event)
         spec = binding.spec
         if expired(request.attachments, self.store.now()):
             raise Rejected("expired", "file.expired")
         if not compatible(binding, request):
             raise Rejected("incompatible", "route.incompatible")
+        match = await access.matches.get(binding, request)
+        if match is None:
+            raise Rejected("no_match", "route.no_match")
+        matcher, cache = match
         details = task.details if task else {}
         task_id = task.id if task else uuid4().hex
         history = (
@@ -80,10 +86,12 @@ class RouteExecutor:
             raise Rejected("incompatible", "file.same_message")
         await self.store.verify(claim, route=spec.route_id)
         start = time.monotonic()
-        result = await invoke(binding, request, ctx)
+        result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
         await self.store.verify(claim)
-        self.metrics.record("handler", result.status, turn=claim.turn.id, start=start)
-        await check(access, binding, task)
+        self.metrics.record(
+            "handler", result.status, turn=claim.turn.id, route=spec.route_id, start=start
+        )
+        await check(access, binding, task, event=request.event)
         if result.status == "out_of_scope":
             if not task or rerouted:
                 return TurnResult("no_match", msg.route.out_of_scope())

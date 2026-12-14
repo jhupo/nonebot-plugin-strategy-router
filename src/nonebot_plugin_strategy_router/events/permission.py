@@ -1,7 +1,10 @@
+from contextlib import AsyncExitStack
+
 from uniperm import NodeSpec, declare, explain
 from uniperm.subjects import resolve_context
 
 from ..i18n import msg
+from ..matcher import RouteMatches
 from .identity import identify
 
 
@@ -15,9 +18,12 @@ class Access:
         self.bot, self.event, self.tenant = bot, event, tenant
         self.context = None
         self.identity = None
+        self.matches = RouteMatches(bot)
 
     async def authenticate(self, text="", event_id=None):
         self.context = await resolve_context(self.bot, self.event)
+        if not self.context.session or self.context.user_id == self.context.session.self_id:
+            return False
         self.identity = identify(self.tenant, self.bot, self.event, self.context, text, event_id)
         return await self.allowed("router.use")
 
@@ -25,10 +31,15 @@ class Access:
         decision = await explain(self.bot, self.event, node, context=self.context)
         return decision.allowed is True
 
-    async def permits(self, spec):
-        if spec.private_only and self.context.scene_type != "private":
+    async def permits(self, binding, event=None):
+        if binding.spec.private_only and self.context.scene_type != "private":
             return False
-        return await self.allowed(spec.permission_node)
+        if not await self.allowed(binding.spec.permission_node):
+            return False
+        async with AsyncExitStack() as stack:
+            return await binding.check_perm(
+                self.bot, event if event is not None else self.event, stack, {}
+            )
 
     async def recheck(self):
         self.context = await resolve_context(self.bot, self.event)

@@ -108,8 +108,7 @@ def make():
             spec = RouteSpec(
                 **{"description": route["route_id"], "permission_node": "router.use", **route}
             )
-            registry.add(spec)
-            registry.bind(spec, handler)
+            registry.declare(spec, handler)
         registry.freeze()
         store = TaskStore(config, **({"clock": clock} if clock else {}))
         return Router(config, registry, provider or RulesProvider(), store)

@@ -1,7 +1,10 @@
 import asyncio
+from typing import Annotated
 
 import pytest
+from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from nonebot.params import EventMessage, EventPlainText
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -199,8 +202,12 @@ async def test_ambiguous_selection_reuses_original(make, event, bot):
 
     seen = []
 
-    async def handle(msg):
-        seen.append(msg)
+    async def handle(
+        event: Event,
+        msg: Annotated[Message, EventMessage()],
+        text: Annotated[str, EventPlainText()],
+    ):
+        seen.append((event, msg, text))
         return "ok"
 
     r = make(("a", handle), ("b", handle), provider=Ambiguous())
@@ -208,7 +215,9 @@ async def test_ambiguous_selection_reuses_original(make, event, bot):
     assert (await r.dispatch(bot, original)).status == "ambiguous"
     assert (await r.dispatch(bot, event("3"))).status == "confirm"
     assert (await r.dispatch(bot, event("2"))).route_id == "b"
-    assert seen[0] is original.message and r.provider.calls == len(seen) == 1
+    assert r.provider.calls == len(seen) == 1
+    incoming, message, text = seen[0]
+    assert incoming is original and message is original.message and text == "either option"
 
 
 async def test_recovery_respects_disabled_persistence(make, event, bot, monkeypatch):

@@ -12,7 +12,7 @@ nonebot.init(
     driver="~none",
     command_start={"!", "!!", ""} if custom else {"/"},
     strategy_router_command="assist" if custom else "route",
-    strategy_router_persist_onebot=custom,
+    strategy_router_persist_events=custom,
     superusers={"101"},
     sqlalchemy_database_url="sqlite+aiosqlite:///" + str(Path("smoke.db").resolve().as_posix()),
     alembic_startup_check=False,

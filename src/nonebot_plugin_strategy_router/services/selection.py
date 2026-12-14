@@ -34,7 +34,8 @@ class RouteSelector:
             if (
                 binding.spec.context_scope != "local"
                 and compatible(binding, request)
-                and await access.permits(binding.spec)
+                and await access.permits(binding, request.event)
+                and await access.matches.get(binding, request)
             ):
                 yield binding
 

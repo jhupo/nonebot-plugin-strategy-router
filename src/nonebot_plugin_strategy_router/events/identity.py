@@ -25,17 +25,16 @@ def identify(
 ) -> Identity:
     if not ctx.session or not ctx.user_id or not ctx.scene_id or not ctx.scene_type:
         raise ValueError("Missing trusted identity")
-    scene = ctx.session.scene
-    parent = getattr(scene, "parent", None)
+    parent = ctx.session.scene.parent
     thread = getattr(event, "thread_id", None)
     if thread is None:
         thread = getattr(event, "message_thread_id", None)
     kind = event.get_type()
     scope = digest(
         tenant,
-        bot.adapter.get_name(),
+        str(ctx.session.adapter),
         ctx.scope,
-        bot.self_id,
+        ctx.session.self_id,
         kind,
         ctx.scene_type,
         getattr(parent, "type", None),

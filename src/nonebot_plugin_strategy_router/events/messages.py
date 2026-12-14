@@ -1,7 +1,6 @@
 """Native message entry, and the read-only input view used by all entry points."""
 
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
 
 from arclet.alconna import command_manager
 from nonebot import get_driver, on_message
@@ -9,6 +8,7 @@ from nonebot.adapters import Bot, Event
 from nonebot.matcher import Matcher
 from nonebot.params import Command
 from nonebot.rule import Rule, TrieRule, to_me
+from nonebot.typing import T_State
 
 from ..config import Config
 from ..types import Attachment
@@ -18,25 +18,27 @@ from .attachments import inspect_segments
 
 @dataclass(frozen=True, slots=True)
 class Input:
-    payload: Any
+    event: Event
     text: str
     attachments: tuple[Attachment, ...]
     command: str = ""
     target: str | None = None
     notice: bool = False
+    state: T_State = field(default_factory=dict, repr=False, compare=False)
 
 
-def capture(event, *, target=None):
+def capture(event, *, target=None, state=None):
+    state = dict(state or {})
     if event.get_type() == "notice":
         if not target:
             raise ValueError("Notices need an explicit route")
-        return Input(event, "", (), target=target, notice=True)
+        return Input(event, "", (), target=target, notice=True, state=state)
     if event.get_type() != "message":
         raise ValueError("Unsupported event")
     message = event.get_message()
     text = event.get_plaintext().strip()
     refs = inspect_segments(message)
-    return Input(message, text, refs, target=target)
+    return Input(event, text, refs, target=target, state=state)
 
 
 def is_command(bot: Bot, event: Event, text: str, name: str) -> bool:
