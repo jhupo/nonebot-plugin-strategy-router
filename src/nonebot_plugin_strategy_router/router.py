@@ -9,14 +9,13 @@ from .errors import ProviderError, Rejected, StaleTurn
 from .events.messages import capture, is_command
 from .events.permission import Access
 from .events.persistence import encode
-from .i18n import command_name, msg, t
+from .i18n import msg, t
 from .services.controller import TurnController
 from .services.delivery import deliver
 from .services.scheduler import Scheduler
 from .services.selection import RouteSelector
-from .services.tasks import status
+from .services.tasks import TaskService
 from .services.telemetry import Telemetry
-from .storage import queue
 from .types import TurnResult
 
 
@@ -28,7 +27,10 @@ class Router:
         self.store = store
         self.scheduler = Scheduler(store, config)
         self.metrics = Telemetry()
-        self.controller = TurnController(RouteSelector(registry, provider, store, self.metrics))
+        self.tasks = TaskService(store, registry, self.scheduler)
+        self.controller = TurnController(
+            RouteSelector(registry, provider, store, self.metrics), self.tasks
+        )
         self.recovery = None
 
     async def aclose(self):
@@ -60,7 +62,7 @@ class Router:
         route_id=None,
         event_id=None,
         command=False,
-        parsed=None,
+        control: tuple[str, str] | None = None,
         send=False,
         accepted=None,
         replay=None,
@@ -69,16 +71,16 @@ class Router:
             return TurnResult("disabled")
         started = time.monotonic()
         try:
-            request = capture(
-                event,
-                target=route_id,
-                command=self.config.strategy_router_command if command else None,
-                parsed=parsed,
-            )
-            if (
-                not command
-                and not request.notice
-                and is_command(bot, event, request.text, self.config.strategy_router_command)
+            request = capture(event, target=route_id)
+            if command:
+                from .commands import from_text
+
+                control = from_text(request.text)
+            if control is not None:
+                action, argument = control if not request.attachments else ("invalid", "")
+                request = replace(request, command=action, text=argument)
+            elif not request.notice and is_command(
+                bot, event, request.text, self.config.strategy_router_command
             ):
                 return TurnResult("ignored")
             if replay:
@@ -96,28 +98,18 @@ class Router:
             if request.notice:
                 send = False
             if request.command == "invalid":
+                from .commands import command as controls
+
                 if accepted:
                     accepted()
                 return await self.respond(
                     bot,
                     event,
-                    TurnResult("invalid", msg.plugin.usage(command=command_name())),
+                    TurnResult("invalid", controls.get_help()),
                     send,
                 )
             if request.command in ("cancel", "tasks", "status"):
-                turn = await queue.admit(self.store, identity, request.command)
-                if accepted:
-                    accepted()
-                if request.command == "cancel":
-                    self.scheduler.interrupt(turn.scope, turn.epoch)
-                    self.controller.prompts.discard(turn.scope, turn.epoch)
-                    result = (
-                        TurnResult("idle", msg.task.idle())
-                        if turn.status == "idle"
-                        else TurnResult("cancelled", msg.task.cancelled())
-                    )
-                else:
-                    result = await status(self.store, self.registry, access, request.command)
+                result = await self.tasks.immediate(access, request.command, accepted)
                 return await self.respond(bot, event, result, send)
             payload = encode(
                 bot,

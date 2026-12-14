@@ -1,6 +1,6 @@
 # NoneBot2 策略路由插件设计方案
 
-`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.0
+`nonebot-plugin-strategy-router` · RFC 001 · 2026-12-14 · 0.1.1
 
 本文记录首版架构、已实现的接口和验收目标。第 10 节列出实际文件，第 11 节区分本地验证与上线前验证。安装和运行见仓库 `README.md`，业务示例见 `docs/integration.md`，迁移与恢复见 `docs/operations.md`。
 
@@ -46,13 +46,13 @@
 
 ```mermaid
 flowchart TB
-    NB["NoneBot · 消息事件"] -->|仅本插件管理命令| CMD["commands · on_alconna"]
+    NB["NoneBot · 消息事件"] -->|仅本插件管理命令| CMD["commands · on_alconna + Option + Args"]
     NB -->|指向机器人的非命令消息| MSG["events/messages · on_message + to_me"]
-    CMD --> R["Router · dispatch"]
+    CMD -->|assign 分派单个操作| R["Router · dispatch"]
     MSG --> R
     API["宿主调用 / 指定通知"] --> R
     R --> S["Scheduler · 分会话排队"]
-    R -->|取消或只读查询| CTRL["queue.cancel / tasks.status"]
+    R -->|取消或只读查询| CTRL["TaskService · immediate"]
     CTRL --> DB
     S -->|队首认领| C["TurnController · 本轮归属"]
     U["UniPerm · 授权"] -.-> R
@@ -76,7 +76,7 @@ flowchart TB
 | --- | --- | --- |
 | 入口与路由服务 | Matcher 或可信宿主提供事件、原始载荷和身份。`dispatch` 统一鉴权、去重，区分控制与普通轮次。 | 不在入队前选专家，不把通知转成聊天消息。 |
 | 会话调度 | `Scheduler` 按会话发放执行机会，使用轮次、租约和代次保护队首。 | 不用 Matcher 优先级代替串行化，不决定任务归属。 |
-| 任务控制 | `TurnController` 读取最新任务、候选和权限，决定直达、分类、确认、暂停或恢复。 | 不让模型写任务或让 Handler 自行改派。 |
+| 任务控制 | `TaskService` 处理查询、取消和恢复；`TurnController` 在队首决定直达、分类、确认与暂停。 | 不让模型写任务或让 Handler 自行改派。 |
 | 选路与执行 | `Provider` 接收 `RouteState` 和 `RouteOption`，只返回 `RouteDecision`。`RouteExecutor` 从本地快照取 Handler 和原始输入。 | Provider 看不到可调用对象；业务不依赖 Provider 的类型或输出格式。 |
 | 存储与投递 | `TaskStore` 执行条件更新；入口或宿主按顺序认领待发回复、写入回执。 | 不在事务内等待模型、业务或平台网络调用；投递失败不重跑业务。 |
 
@@ -100,7 +100,9 @@ NoneBot 负责接收适配器事件、匹配响应器、检查权限、注入依
 
 ### 2.2 谁能触发，怎样避免抢消息
 
-**命令入口**在 `commands/__init__.py`。`commands/parser.py` 从 `get_driver().config.command_start` 读取宿主前缀集合，和可配置命令名构造一份 Alconna 语法。Matcher 通过依赖注入取得 `Arparma`，不再手工切割命令头。`use_cmd_start=False` 仅防止已写入语法的前缀被再加一次。`dispatch(command=True)` 没有 Matcher 时才直接解析同一语法。命令扩展只取当前事件的 `get_plaintext()`，不复用可能撞号的跨事件缓存；业务输入始终来自 `get_message()`。
+**命令入口**在 `commands/__init__.py`。一份 `Alconna` 声明用 `Option` 定义六个管理操作，`Args` 约束任务 ID 和可选的 `yes/no`，`@route.assign()` 分派并注入 `task_id: str` 或 `answer: Match[str]`。`on_alconna(use_cmd_start=True)` 从 NoneBot 获取前缀，`api_only` 没有命令 Matcher，显式 `dispatch(command=True)` 才从宿主配置读取前缀并解析相同声明。普通消息不走这份语法。
+
+框架可能把重复的同名选项合并，故在执行前同时检查选项数和输入词数。混合、重复、缺参、多参和带附件的管理命令都不会触发操作。关闭 Alconna 自动回显，授权后才由 `get_help()` 根据声明和 Tarina 语言包生成帮助，不输出解析异常或用户输入。`CommandText` 只读取当前事件的 `get_plaintext()`，避免跨用户消息 ID 撞号时复用缓存；业务输入仍来自 `get_message()`。
 
 **自然消息入口**在 `events/messages.py`。`to_me()` 与 `Rule` 联合筛选，`Command()` 排除框架识别的命令。`Router.dispatch` 在鉴权、入队和读取绑定前，跳过宿主非空命令前缀、空前缀下 `TrieRule` 识别的命令及 Alconna 已注册的固定命令头；不尝试执行其他插件的命令解析器。自行匹配的正则、快捷方式和未注册裸词需宿主提前过滤或阻断。两种入口都通过 `events.submit` 进入 `Router.dispatch`，具体安装模式由 `lifecycle.install` 决定。
 
@@ -185,7 +187,8 @@ flowchart TB
     A -->|通知| D{"原生 on_notice 指定目标？"}
     A -->|请求或心跳| E["由原生流程处理"]
     B -->|其他命令或未命中| E
-    B -->|本插件管理命令| C
+    B -->|本插件管理命令| P["Alconna · 校验互斥并分派"]
+    P --> C
     B -->|指向机器人的普通消息| C
     D -->|否| E
     D -->|是| C
@@ -713,8 +716,7 @@ nonebot-plugin-strategy-router/
 ├── src/
 │   └── nonebot_plugin_strategy_router/
 │       ├── commands/
-│       │   ├── __init__.py
-│       │   └── parser.py
+│       │   └── __init__.py
 │       ├── events/
 │       │   ├── __init__.py
 │       │   ├── attachments.py
@@ -786,6 +788,7 @@ nonebot-plugin-strategy-router/
 │   ├── test_adapters.py
 │   ├── test_boundaries.py
 │   ├── test_cancel.py
+│   ├── test_commands.py
 │   ├── test_conversation.py
 │   ├── test_delivery.py
 │   ├── test_evaluation.py

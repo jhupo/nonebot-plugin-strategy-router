@@ -98,6 +98,15 @@ class StrategyRouterWords:
     continue_: LangItem = LangItem("strategy_router", "words.continue")
 
 
+class StrategyRouterHelp:
+    status: LangItem = LangItem("strategy_router", "help.status")
+    tasks: LangItem = LangItem("strategy_router", "help.tasks")
+    new: LangItem = LangItem("strategy_router", "help.new")
+    resume: LangItem = LangItem("strategy_router", "help.resume")
+    cancel: LangItem = LangItem("strategy_router", "help.cancel")
+    forget: LangItem = LangItem("strategy_router", "help.forget")
+
+
 class StrategyRouter:
     plugin = StrategyRouterPlugin
     permission = StrategyRouterPermission
@@ -110,6 +119,7 @@ class StrategyRouter:
     warning = StrategyRouterWarning
     status = StrategyRouterStatus
     words = StrategyRouterWords
+    help = StrategyRouterHelp
 
 
 class Lang(LangModel):

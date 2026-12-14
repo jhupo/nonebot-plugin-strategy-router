@@ -26,7 +26,7 @@ class Input:
     notice: bool = False
 
 
-def capture(event, *, target=None, command=None, parsed=None):
+def capture(event, *, target=None):
     if event.get_type() == "notice":
         if not target:
             raise ValueError("Notices need an explicit route")
@@ -36,12 +36,7 @@ def capture(event, *, target=None, command=None, parsed=None):
     message = event.get_message()
     text = event.get_plaintext().strip()
     refs = inspect_segments(message)
-    action = ""
-    if command:
-        from ..commands.parser import parse_command
-
-        action, text = parse_command(command, text, bool(refs), parsed)
-    return Input(message, text, refs, action, target)
+    return Input(message, text, refs, target=target)
 
 
 def is_command(bot: Bot, event: Event, text: str, name: str) -> bool:

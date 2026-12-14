@@ -49,6 +49,8 @@ async def inspect_report(message: Message, *, ctx: RouteContext):
 
 `await list_routes(bot, event)` 只列可见的 `RouteSpec`。`await dispatch(bot, event)` 自动选择；指定 `route_id` 则跳过分类，但仍需核权并检查输入。宿主希望处理控制命令时，可明确传入 `command=True` 按宿主前缀识别 `/route`，不可同时指定 `route_id`。传入可信的适配器事件，不要拼造身份。
 
+**管理命令。** `Option` 和 `Args` 定义语法，`@route.assign()` 分派单个操作。发送 `/route` 或 `/route --help` 可获取当前语言的帮助。参数错误、组合或重复操作及带附件的管理命令只返回帮助，不修改任务。直接调用 `dispatch(command=True)` 时，这类请求的 `status` 为 `invalid`，已授权用户可读取 `message`。`status`、`tasks`、`cancel` 不等待业务队列；`new`、`resume`、`forget` 保留会话顺序。
+
 **命令不选路。** 普通 `dispatch` 遇到宿主非空命令前缀、已识别的空前缀 NoneBot 命令或 Alconna 固定命令头，返回 `ignored`，即使指定 `route_id` 或已有强绑定也不会调用业务。`command=True` 只允许本插件管理语法，不会把参数当业务需求。`/route new` 只暂停绑定，后续普通消息才重新分类。其他插件自行识别的正则、别名或快捷方式不一定出现在框架命令表中，应提前阻断或在宿主入口过滤；不要用尝试执行其他插件的解析器来探测命令。
 
 ```python

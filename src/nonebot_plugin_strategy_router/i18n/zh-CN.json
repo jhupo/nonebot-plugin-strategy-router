@@ -4,7 +4,7 @@
     "plugin": {
       "name": "策略路由",
       "description": "按权限选路、保持任务归属并向业务交付原生事件",
-      "usage": "直接发送需求。任务管理：{command} status | tasks | new | resume <ID> | cancel | forget"
+      "usage": "直接发送需求。发送 {command} 查看任务管理命令。"
     },
     "permission": {
       "use": "使用策略路由",
@@ -83,6 +83,14 @@
       "yes": "是|好的|确认|确定|好",
       "no": "否|不|取消|不用",
       "continue": "继续|接着|继续吧"
+    },
+    "help": {
+      "status": "查看当前任务状态",
+      "tasks": "列出本会话的任务",
+      "new": "暂停当前任务，下一条消息重新选路",
+      "resume": "按任务 ID 恢复任务",
+      "cancel": "取消当前任务和排队中的消息",
+      "forget": "确认后清除本会话的任务和历史"
     }
   }
 }

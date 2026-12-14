@@ -6,10 +6,9 @@ from ..errors import Rejected
 from ..events.attachments import expired, previous
 from ..i18n import command_name, msg, words
 from ..types import TurnResult
-from .confirmations import PendingPrompts
 from .execution import RouteExecutor, check
 from .selection import compatible, version
-from .tasks import resume
+from .tasks import TaskService
 
 YES = words("yes")
 NO = words("no")
@@ -17,12 +16,13 @@ CONTINUE = words("continue")
 
 
 class TurnController:
-    def __init__(self, routing):
+    def __init__(self, routing, tasks: TaskService):
         self.routing = routing
         self.store = routing.store
         self.cfg = self.store.config
         self.registry = routing.registry
-        self.prompts = PendingPrompts(self.store)
+        self.tasks = tasks
+        self.prompts = tasks.prompts
         self.executor = RouteExecutor(self.store, routing.metrics, self.prompts)
 
     async def handle(self, claim, access, request, stop):
@@ -58,7 +58,7 @@ class TurnController:
             claim.pause = True
             return TurnResult("ready", msg.command.new())
         if command == "resume":
-            return await resume(self.store, self.registry, claim, access, request.text)
+            return await self.tasks.resume(claim, access, request.text)
         if command == "forget":
             if request.text:
                 pending = claim.pending

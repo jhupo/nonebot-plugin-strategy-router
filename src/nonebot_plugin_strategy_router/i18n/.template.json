@@ -119,6 +119,17 @@
             "no",
             "continue"
           ]
+        },
+        {
+          "subtype": "help",
+          "types": [
+            "status",
+            "tasks",
+            "new",
+            "resume",
+            "cancel",
+            "forget"
+          ]
         }
       ]
     }

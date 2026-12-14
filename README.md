@@ -4,7 +4,7 @@
 
 例如用户先说“分析上周销售”，再说“按城市拆分”。如果销售业务返回 `working` 并声明 `sticky`，第二条会直接交给同一任务，不再请求模型。用户可以用 `/route new` 换题、`/route resume` 恢复或 `/route cancel` 取消。
 
-**版本 `0.1.0`，默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
+**版本 `0.1.1`，默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
 
 [业务与 Provider 接入](docs/integration.md) · [部署、迁移与恢复](docs/operations.md) · [架构与流程图](docs/design.md) · [配置模板](.env.example) · [更新记录](CHANGELOG.md)
 
@@ -13,7 +13,7 @@
 1. 在宿主的 Python 环境中，从 GitHub 标签安装。示例使用 SQLite 和 OneBot V11；若宿主已有其他驱动，按需省略 extras。必须安装 Git，因为 [UniPerm](https://github.com/jhupo/nonebot-plugin-uniperm) 固定到 v0.2.0 的 Git 提交。
 
    ```shell
-   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.1.0"
+   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.1.1"
    ```
 
 2. 在宿主插件列表加载 `nonebot_plugin_strategy_router` 和业务插件。Router 会 `require()` Alconna、Uninfo、ORM、`uniperm`。宿主负责注册适配器和配置数据库。建议先保持关闭，在宿主根目录按[迁移说明](docs/operations.md)执行 `nb orm upgrade` 和 `nb orm check`。
@@ -71,13 +71,15 @@
 
 插件回复跟随 Alconna 使用的 Tarina 当前语言，不再单独配语言。若宿主已启用 Alconna 的 `lang` 内置插件，可用 `/lang list nonebot_plugin_strategy_router` 查看语言包、`/lang switch zh-CN` 或 `/lang switch en-US` 切换。切换影响共享 Tarina 的整个进程，不是个人语言偏好。管理动作名固定，确认和拒绝同时接受中英文，不改写业务消息。
 
-[入口安装](src/nonebot_plugin_strategy_router/lifecycle.py)按模式注册[命令入口](src/nonebot_plugin_strategy_router/commands/__init__.py)和[自然消息入口](src/nonebot_plugin_strategy_router/events/messages.py)。[命令语法](src/nonebot_plugin_strategy_router/commands/parser.py)由 Matcher 和 `dispatch(command=True)` 复用。模型只看[共享分类规则](src/nonebot_plugin_strategy_router/providers/routing.md)和过滤后的输入，参见[输入输出契约](docs/integration.md#4-分类输入与输出)。
+[入口安装](src/nonebot_plugin_strategy_router/lifecycle.py)按模式注册[命令入口](src/nonebot_plugin_strategy_router/commands/__init__.py)和[自然消息入口](src/nonebot_plugin_strategy_router/events/messages.py)。Matcher 使用 `Option`、`Args` 和 `@route.assign()` 解析并分派操作；`dispatch(command=True)` 复用同一份 Alconna 声明。模型只看[共享分类规则](src/nonebot_plugin_strategy_router/providers/routing.md)和过滤后的输入，参见[输入输出契约](docs/integration.md#4-分类输入与输出)。
 
 | 模式 | 行为 |
 | --- | --- |
 | `mention` | 启用后的默认模式。`on_message()` 接收 `to_me()` 的非命令消息，`on_alconna()` 只处理下表中的管理命令。补参和确认直接回复。 |
 | `command` | 只安装 Alconna 管理入口，普通消息由宿主自行调用 `dispatch()`。 |
 | `api_only` | 不注册这两种入口；宿主自行使用 `dispatch()`，不会自动解析 `/route` 子命令。 |
+
+发送 `/route` 或 `/route --help` 查看按当前语言生成的帮助。每条消息只允许一个操作；组合、重复操作及附带文件的命令不会执行。命令名可配置，前缀跟随宿主 `COMMAND_START`。
 
 | 命令 | 作用 |
 | --- | --- |

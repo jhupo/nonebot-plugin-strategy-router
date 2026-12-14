@@ -4,7 +4,7 @@
     "plugin": {
       "name": "Strategy Router",
       "description": "Route authorized requests and pass native events to the selected handler.",
-      "usage": "Send your request directly. Task controls: {command} status | tasks | new | resume <ID> | cancel | forget"
+      "usage": "Send requests directly. Use {command} for task controls."
     },
     "permission": {
       "use": "Use the strategy router",
@@ -83,6 +83,14 @@
       "yes": "yes|y",
       "no": "no|n",
       "continue": "continue|go on"
+    },
+    "help": {
+      "status": "Show the current task",
+      "tasks": "List tasks in this conversation",
+      "new": "Pause the current task and route the next message anew",
+      "resume": "Resume a task by ID",
+      "cancel": "Cancel the current task and queued messages",
+      "forget": "Clear tasks and history after confirmation"
     }
   }
 }

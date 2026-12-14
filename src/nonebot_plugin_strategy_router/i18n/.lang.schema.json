@@ -401,6 +401,44 @@
               "type": "string"
             }
           }
+        },
+        "help": {
+          "title": "Help",
+          "description": "Scope 'help' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "title": "status",
+              "description": "value of lang item type 'status'",
+              "type": "string"
+            },
+            "tasks": {
+              "title": "tasks",
+              "description": "value of lang item type 'tasks'",
+              "type": "string"
+            },
+            "new": {
+              "title": "new",
+              "description": "value of lang item type 'new'",
+              "type": "string"
+            },
+            "resume": {
+              "title": "resume",
+              "description": "value of lang item type 'resume'",
+              "type": "string"
+            },
+            "cancel": {
+              "title": "cancel",
+              "description": "value of lang item type 'cancel'",
+              "type": "string"
+            },
+            "forget": {
+              "title": "forget",
+              "description": "value of lang item type 'forget'",
+              "type": "string"
+            }
+          }
         }
       }
     }

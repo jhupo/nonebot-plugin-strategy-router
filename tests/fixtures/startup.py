@@ -86,6 +86,11 @@ async def main():
         if sys.argv[1] == "api_only":
             assert not bot.send.await_count
             await m.dispatch(bot, e, send=True)
+            control = e.model_copy(update={"message_id": 334, "message": Message("/route status")})
+            await handle_event(bot, control)
+            assert bot.send.await_count == 1
+            assert (await m.dispatch(bot, control, command=True)).status == "status"
+            assert (await m.dispatch(bot, control, command=True)).status == "duplicate"
 
         print("SENT", bot.send.await_args_list)
         assert bot.send.await_count == 1
