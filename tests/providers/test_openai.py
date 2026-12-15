@@ -7,9 +7,7 @@ from nonebot_plugin_strategy_router import Config, ProviderError, RouteOption, R
 from nonebot_plugin_strategy_router.providers.openai import OpenAIProvider
 
 
-@pytest.mark.parametrize(
-    "invalid", [None, "refusal", "incomplete", "unknown", "extra", "missing", "duplicate"]
-)
+@pytest.mark.parametrize("invalid", [None, "refusal", "incomplete", "unknown", "extra", "missing", "duplicate"])
 async def test_responses(invalid):
     async def respond(request):
         body = json.loads(request.content)
@@ -54,9 +52,7 @@ async def test_responses(invalid):
         transport=httpx.MockTransport(respond),
     )
     try:
-        coro = p.decide(
-            state=RouteState(text="sales"), options={"c1": RouteOption(description="sales")}
-        )
+        coro = p.decide(state=RouteState(text="sales"), options={"c1": RouteOption(description="sales")})
         if invalid:
             with pytest.raises(ProviderError):
                 await coro
@@ -115,9 +111,7 @@ async def test_gateway_and_transport(monkeypatch, effort):
     provider = OpenAIProvider(cfg, transport=httpx.MockTransport(respond))
     try:
         assert (
-            await provider.decide(
-                state=RouteState(text="hi"), options={"c1": RouteOption(description="sales")}
-            )
+            await provider.decide(state=RouteState(text="hi"), options={"c1": RouteOption(description="sales")})
         ).status == "no_match"
         assert created == [True]
     finally:
@@ -165,10 +159,7 @@ def test_profiles_and_replay_identity():
         ).provider_id
     )
     assert (
-        cfg.provider_id
-        != Config(
-            strategy_router_model="example", strategy_router_reasoning_effort="low"
-        ).provider_id
+        cfg.provider_id != Config(strategy_router_model="example", strategy_router_reasoning_effort="low").provider_id
     )
     with pytest.raises(ValueError):
         Config(strategy_router_reasoning_effort="typo")

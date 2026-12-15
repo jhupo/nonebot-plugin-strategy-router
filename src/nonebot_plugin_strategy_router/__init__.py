@@ -26,6 +26,7 @@ from .types import (
     RouteResult,
     RouteSpec,
     RouteState,
+    RouteTurn,
     TurnResult,
 )
 
@@ -51,6 +52,7 @@ __all__ = [
     "RouteOption",
     "RouteResult",
     "RouteState",
+    "RouteTurn",
     "TurnResult",
     "declare",
     "dispatch",

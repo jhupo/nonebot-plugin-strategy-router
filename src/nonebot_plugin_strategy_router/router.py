@@ -10,7 +10,7 @@ from .errors import ProviderError, Rejected, StaleTurn
 from .events.messages import capture, is_command
 from .events.permission import Access
 from .events.persistence import encode
-from .i18n import msg, t
+from .i18n import command_name, msg, t
 from .services.controller import TurnController
 from .services.delivery import deliver
 from .services.scheduler import Scheduler
@@ -29,9 +29,7 @@ class Router:
         self.scheduler = Scheduler(store)
         self.metrics = Telemetry()
         self.tasks = TaskService(store, registry, self.scheduler)
-        self.controller = TurnController(
-            RouteSelector(registry, provider, store, self.metrics), self.tasks
-        )
+        self.controller = TurnController(RouteSelector(registry, provider, store, self.metrics), self.tasks)
         self.recovery = None
 
     async def aclose(self):
@@ -46,9 +44,7 @@ class Router:
     async def list_routes(self, bot, event):
         access = Access(bot, event, self.config.strategy_router_tenant)
         try:
-            if not self.config.strategy_router_enabled or not await access.authenticate(
-                event_id="list"
-            ):
+            if not self.config.strategy_router_enabled or not await access.authenticate(event_id="list"):
                 return ()
             return tuple([b.spec for b in self.registry.snapshot() if await access.permits(b)])
         except Exception as exc:
@@ -81,10 +77,12 @@ class Router:
             if control is not None:
                 action, argument = control if not request.attachments else ("invalid", "")
                 request = replace(request, command=action, text=argument)
-            elif not request.notice and is_command(
-                bot, event, request.text, self.config.strategy_router_command
-            ):
-                return TurnResult("ignored")
+            elif not request.notice:
+                if is_command(bot, request, self.config.strategy_router_command):
+                    return TurnResult("ignored")
+                if not request.text and not request.attachments and not route_id:
+                    # Ignore empty mentions before admission, without consuming a pending prompt.
+                    return TurnResult("empty", msg.command.empty(command=command_name()))
             if replay:
                 if replay.payload.get("command") or request.text != replay.payload.get("text"):
                     return TurnResult("invalid")
@@ -136,12 +134,8 @@ class Router:
                     if not claim.committed:
                         self.controller.prompts.rollback(claim, before)
 
-            result = await self.scheduler.run(
-                identity, execute, payload=payload, replay=replay, accepted=accepted
-            )
-            self.metrics.record(
-                "turn", result.status, turn=result.turn_id, route=result.route_id, start=started
-            )
+            result = await self.scheduler.run(identity, execute, payload=payload, replay=replay, accepted=accepted)
+            self.metrics.record("turn", result.status, turn=result.turn_id, route=result.route_id, start=started)
             if result.status == "timeout" and result.message and send:
                 return await self.respond(bot, event, result, send)
             return result
@@ -190,9 +184,7 @@ class Router:
         if stop.is_set() or asyncio.current_task().cancelling():
             raise StaleTurn
         result = replace(result, turn_id=claim.turn.id)
-        new_prompt = claim.pending and (
-            not pending_before or pending_before["token"] != claim.pending["token"]
-        )
+        new_prompt = claim.pending and (not pending_before or pending_before["token"] != claim.pending["token"])
         if new_prompt and result.status not in {"confirm", "ambiguous", "clarify"}:
             # A rule dependency may fail on exit after a prompt was staged.
             self.controller.prompts.rollback(claim, pending_before)
@@ -216,9 +208,7 @@ class Router:
             try:
                 await bot.send(event, result.message)
             except Exception:
-                self.metrics.record(
-                    "delivery", "unknown", turn=result.turn_id, route=result.route_id
-                )
+                self.metrics.record("delivery", "unknown", turn=result.turn_id, route=result.route_id)
                 return replace(result, status="delivery_unknown", delivery="unknown")
             return replace(result, delivery="sent")
         return result

@@ -36,13 +36,9 @@ async def test_native_delivery_across_providers(backend, make, event, bot):
 
     transport = httpx.MockTransport(reply)
     if backend == "jev":
-        provider = JevProvider(
-            Config(strategy_router_provider="jev", strategy_router_key="test"), transport=transport
-        )
+        provider = JevProvider(Config(strategy_router_provider="jev", strategy_router_key="test"), transport=transport)
     else:
-        provider = OpenAIProvider(
-            Config(strategy_router_key="test", strategy_router_model="test"), transport=transport
-        )
+        provider = OpenAIProvider(Config(strategy_router_key="test", strategy_router_model="test"), transport=transport)
     r = make(({"route_id": "analyze", "accepts": ["file", "text"]}, handle), provider=provider)
     e = event(
         Message(

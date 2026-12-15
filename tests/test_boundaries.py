@@ -32,7 +32,12 @@ async def test_declined_or_expired_never_switches(make, event, bot, affinity, ex
     async def other(msg):
         pytest.fail("A declined operation must not run")
 
-    r = make(({"route_id": "kb", "affinity": affinity}, kb), ("other", other), clock=lambda: now[0])
+    r = make(
+        ({"route_id": "kb", "affinity": affinity}, kb),
+        ("other", other),
+        clock=lambda: now[0],
+        strategy_router_confirm_switch=True,
+    )
     first = await r.dispatch(bot, event("kb"))
     assert (await r.dispatch(bot, event("other"))).status == "confirm"
     before = len(r.provider.calls)
@@ -71,9 +76,7 @@ async def test_early_reply_does_not_authorize_forget(make, event, bot):
     release.set()
     assert (await ask).delivery == "sent"
     assert (await early).status == "confirm"
-    assert (
-        first.task_id[:10] in (await r.dispatch(bot, event("/route tasks"), command=True)).message
-    )
+    assert first.task_id[:10] in (await r.dispatch(bot, event("/route tasks"), command=True)).message
     assert (await r.dispatch(bot, event("yes"))).status == "forgotten"
     assert not r.scheduler.queues
 
@@ -99,7 +102,7 @@ async def test_expired_file_and_waiting_input(make, event, bot):
     assert (await r.dispatch(bot, event(file))).status == "expired"
     final = await r.dispatch(bot, event(Message([MessageSegment("file", {})])))
     assert final.task_id == first.task_id and final.status == "done"
-    assert len(calls) == 2 and len(r.provider.calls) == 1
+    assert len(calls) == 2 and len(r.provider.calls) == 2
 
 
 async def test_user_schema_and_literal_command(make, event, bot):
@@ -133,9 +136,7 @@ async def test_receipt_review(make, event, bot):
     bot.send.side_effect = TimeoutError
     result = await r.dispatch(bot, event(), send=True)
     assert result.delivery == "unknown"
-    assert (
-        result.turn_id[:12] in (await r.dispatch(bot, event("/route status"), command=True)).message
-    )
+    assert result.turn_id[:12] in (await r.dispatch(bot, event("/route status"), command=True)).message
     assert await outbox.reconcile(r.store, result.turn_id, delivered=True)
     assert not await outbox.reconcile(r.store, result.turn_id, delivered=False)
     async with r.store.tx() as db:
@@ -161,9 +162,7 @@ async def test_two_recovery_workers(make, event, bot, monkeypatch, persist):
     e = event("demo")
     access = Access(bot, e, "default")
     assert await access.authenticate()
-    t = await queue.admit(
-        a.store, access.identity, payload=codec.encode(bot, e, capture(e), persist)
-    )
+    t = await queue.admit(a.store, access.identity, payload=codec.encode(bot, e, capture(e), persist))
     await queue.claim(a.store, t)
     now[0] += 35
     monkeypatch.setattr(codec, "get_bots", lambda: {"42": bot})

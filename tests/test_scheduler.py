@@ -50,9 +50,7 @@ async def test_waiting_turn_times_out_without_dispatch(make, event, bot):
         await release.wait()
         return "ok"
 
-    r = make(
-        ("test", handler), strategy_router_queue_timeout_seconds=0.3, strategy_router_concurrency=1
-    )
+    r = make(("test", handler), strategy_router_queue_timeout_seconds=0.3, strategy_router_concurrency=1)
     first = asyncio.create_task(r.dispatch(bot, event("first")))
     await asyncio.wait_for(started.wait(), 4)
     try:

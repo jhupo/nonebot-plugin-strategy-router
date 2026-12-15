@@ -4,9 +4,7 @@ from nonebot.adapters import Bot, Event
 from nonebot.matcher import Matcher
 
 
-async def submit(
-    bot: Bot, event: Event, matcher: Matcher, *, action: str = "", argument: str = ""
-) -> None:
+async def submit(bot: Bot, event: Event, matcher: Matcher, *, action: str = "", argument: str = "") -> None:
     from ..lifecycle import runtime
 
     if runtime:

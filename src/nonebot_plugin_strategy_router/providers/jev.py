@@ -36,17 +36,14 @@ class JevProvider(HTTPProvider):
         self.min_prob = config.strategy_router_jev_min_prob
         self.min_margin = config.strategy_router_jev_min_margin
 
-    async def decide(
-        self, *, state: RouteState, options: Mapping[str, RouteOption]
-    ) -> RouteDecision:
+    async def decide(self, *, state: RouteState, options: Mapping[str, RouteOption]) -> RouteDecision:
         if not options:
             return RouteDecision.no_match()
         request = RouteInput(state=state, options=options)
-        questions = {
+        questions: dict[str, dict[str, object]] = {
             "fits": {
                 "type": "noul",
-                "instructions": instructions()
-                + "\n\nDoes at least one option apply to this request?",
+                "instructions": instructions() + "\n\nDoes at least one option apply to this request?",
             }
         }
         if len(options) > 1:
@@ -55,16 +52,12 @@ class JevProvider(HTTPProvider):
                 "instructions": instructions() + "\n\nWhich option best matches this request?",
                 "criteria": {key: option.model_dump_json() for key, option in options.items()},
             }
-        result = await self.post(
-            {"model": self.model, "questions": questions, "state": request.model_dump_json()}
-        )
+        result = await self.post({"model": self.model, "questions": questions, "state": request.model_dump_json()})
         try:
             answers = Answers.model_validate(result["answers"], strict=True)
-            if answers.model_fields_set != set(questions) or (answers.route is None) != (
-                len(options) == 1
-            ):
+            if answers.model_fields_set != set(questions) or (answers.route is None) != (len(options) == 1):
                 raise ValueError
-            key = next(iter(options))
+            key: str | None = next(iter(options))
             if answer := answers.route:
                 probs = answer.probabilities
                 scores = sorted(probs.values(), reverse=True)

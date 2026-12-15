@@ -6,16 +6,17 @@ from contextlib import suppress
 from ..errors import Rejected, StaleTurn
 from ..i18n import msg
 from ..storage import queue
+from ..storage.store import Claim
 from ..types import TurnResult
 
 
 class Scheduler:
-    def __init__(self, store):
+    def __init__(self, store) -> None:
         self.store = store
         self.config = store.config
         self.slots = asyncio.Semaphore(self.config.strategy_router_concurrency)
-        self.running = {}
-        self.waiters = set()
+        self.running: dict[tuple[str, int], tuple[Claim, asyncio.Task[TurnResult], asyncio.Event]] = {}
+        self.waiters: set[asyncio.Task] = set()
         self.queues: dict[tuple[str, int], dict[int, asyncio.Event]] = {}
         self.closed = False
 
@@ -38,8 +39,7 @@ class Scheduler:
     async def run(self, identity, execute, *, payload=None, replay=None, accepted=None):
         if (
             self.closed
-            or len(self.waiters)
-            >= self.config.strategy_router_queue_size + self.config.strategy_router_concurrency
+            or len(self.waiters) >= self.config.strategy_router_queue_size + self.config.strategy_router_concurrency
         ):
             raise Rejected("busy", "error.busy")
         caller = asyncio.current_task()

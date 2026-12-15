@@ -46,9 +46,7 @@ def test_generated_language_files_match_template():
     schema = generate_lang_schema(root)
     assert json.loads((root / ".lang.schema.json").read_text(encoding="utf8")) == schema
     sections = schema["properties"]["strategy_router"]["properties"]
-    assert {k: set(v["properties"]) for k, v in sections.items()} == {
-        k: set(v) for k, v in catalog("en-US").items()
-    }
+    assert {k: set(v["properties"]) for k, v in sections.items()} == {k: set(v) for k, v in catalog("en-US").items()}
 
 
 async def test_alconna_language_switch_applies_to_live_router(make, bot, event):

@@ -2,9 +2,11 @@
 
 让 NoneBot2 在多轮对话中把消息交给合适的业务插件。业务用 `on_route()` 声明能力，Router 负责鉴权、选路和任务归属，命中的 Handler 接收入口的**原生消息**并决定怎么回复。模型不执行代码，也不代写业务答案。
 
-例如用户先说“分析上周销售”，再说“按城市拆分”。如果销售业务返回 `working` 并声明 `sticky`，第二条会直接交给同一任务，不再请求模型。用户可以用 `/route new` 换题、`/route resume` 恢复或 `/route cancel` 取消。
+默认 `prefer`。同一个销售插件既能“按城市拆分刚才的结果”，也能“另外分析一家公司的报表”。前者复用原任务，后者新建任务，不共享历史。等待报表时可以插问天气；随后发回报表，可恢复仍在有效期的销售任务。业务不需要自行解析换题命令。详见[追问、换题与恢复](docs/design.md#54-追问与换题流程)。
 
-**v0.1.3，默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
+> **升级提示**：从 `v0.2.0` 起默认使用 `prefer`。一次性业务请显式声明 `affinity="none"`。需要保留切换前确认可配置 `STRATEGY_ROUTER_CONFIRM_SWITCH=true`。对话原文默认不随历史外发；经授权后设置 `STRATEGY_ROUTER_HISTORY_TURNS=3`，让分类器参考最近三轮，例如理解“那杭州呢”。[迁移说明](docs/operations.md#多轮路由升级)
+
+**插件默认关闭。** 适合本地开发和受控试点。支持 Python 3.11–3.14；OpenAI Responses 和 TypeSafe Jev 均使用异步 HTTP，不依赖厂商 SDK、Agents SDK、Handoffs 或 As Tool。也可以只使用本地规则。
 
 [离线示例](examples/README.md) · [业务与 Provider 接入](docs/integration.md) · [部署、迁移与恢复](docs/operations.md) · [架构与流程图](docs/design.md) · [配置模板](.env.example) · [更新记录](CHANGELOG.md)
 
@@ -14,10 +16,10 @@
 
 想直接跑通自然消息、快捷命令和多轮文件补参？使用[完整示例](examples/README.md)，无需模型密钥。下文是另一种最小接入方式，二选一即可。
 
-1. 在宿主的 Python 环境中安装 `v0.1.3`。示例使用 SQLite 和 OneBot V11；若宿主已有其他驱动，按需省略 extras。必须安装 Git，因为 [UniPerm](https://github.com/jhupo/nonebot-plugin-uniperm) 固定到 v0.2.0 的 Git 提交。
+1. 在宿主的 Python 环境中安装 `v0.2.0`。示例使用 SQLite 和 OneBot V11；若宿主已有其他驱动，按需省略 extras。必须安装 Git，因为 [UniPerm](https://github.com/jhupo/nonebot-plugin-uniperm) 固定到 v0.2.0 的 Git 提交。
 
    ```shell
-   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.1.3"
+   python -m pip install "nonebot-plugin-strategy-router[sqlite,onebot] @ git+https://github.com/jhupo/nonebot-plugin-strategy-router.git@v0.2.0"
    ```
 
 2. 在宿主插件列表加载 `nonebot_plugin_strategy_router` 和业务插件。Router 会 `require()` Alconna、Uninfo、ORM、`uniperm`。宿主负责注册适配器和配置数据库。建议先保持关闭，在宿主根目录按[迁移说明](docs/operations.md)执行 `nb orm upgrade` 和 `nb orm check`。
@@ -71,7 +73,7 @@
 
 `on_route()` 默认只注册自然语言能力。它接受 NoneBot 的 `rule`、`permission`、`handlers` 和 `state`。业务还可以显式传 `cmd=` 注册一条独立的 `on_command()` 快捷命令，复用同一处理器。命令不选路、不改变对话任务。见[注册参数与独立命令](docs/integration.md#注册参数与独立命令)。业务要读取身份时直接注入 UniPerm 的 `PermCtx`。
 
-**直接发需求，不要加命令前缀。** 例如发“分析上周销售”，再发“按城市拆分”。要显式换题，先发 `/route new`，收到提示后另发“杭州明天天气如何”。命令只管理任务，既不交给分类模型，也不交给当前绑定的业务。普通的 `cancel` 或“取消订单”不是管理命令。
+**直接发需求，不要加命令前缀。** 例如发“分析上周销售”，再发“按城市拆分”。一般换题直接发新需求即可。要排除旧任务，先发 `/route new`，收到提示后另发“杭州明天天气如何”。命令只管理任务，既不交给分类模型，也不交给当前绑定的业务。普通的 `cancel` 或“取消订单”不是管理命令。
 
 `/route status` 是 **宿主前缀 + 插件命令名 + 子命令** 的示例。前缀直接读 NoneBot 的 `COMMAND_START`，插件不另设前缀。若宿主已有 `COMMAND_START=["!", "!!"]`，把 `STRATEGY_ROUTER_COMMAND` 设为 `assist`，则使用 `!assist status` 或 `!!assist status`。旧部署需要保留旧命令名时设置 `STRATEGY_ROUTER_COMMAND=ai`。
 
@@ -124,10 +126,12 @@ Jev 默认使用 `https://api.typesafe.ai/v1` 和 `jev-1.14.0`，也可以用相
 
 ## 开发
 
+源码、测试和示例统一使用 **Black 120 列**，与 VS Code 的 `ms-python.black-formatter` 配置一致。Ruff 负责静态检查和导入顺序，不再作为第二套格式化器。CI 以 `pyproject.toml` 为准，不依赖本地 `.vscode` 目录。`on_route` 显式列出可选参数，包中包含 `py.typed`；见[能力与限制](docs/integration.md#on_route-支持哪些-matcher-能力)。
+
 ```shell
 python -m pip install -e ".[dev,sqlite]"
-python -m ruff check src tests
-python -m ruff format --check src tests
+python -m ruff check src tests examples
+python -m black --check src tests examples
 python -m pytest -q
 uv build
 ```

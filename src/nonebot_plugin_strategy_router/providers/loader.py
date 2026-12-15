@@ -1,5 +1,7 @@
 import inspect
 import re
+from collections.abc import Callable
+from typing import cast
 
 from nonebot.utils import resolve_dot_notation
 
@@ -21,5 +23,5 @@ def load_provider(config: Config) -> Provider:
         raise TypeError("Expected a concrete async Provider")
     inspect.signature(cls.decide).bind(None, state=None, options=None)
     if cls.__module__ in {f"{__package__}.openai", f"{__package__}.jev"}:
-        return cls(config)
+        return cast(Callable[[Config], Provider], cls)(config)
     return cls()

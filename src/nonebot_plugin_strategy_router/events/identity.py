@@ -8,9 +8,7 @@ from uniperm import PermContext
 
 
 def digest(*parts) -> str:
-    return sha256(
-        json.dumps(parts, ensure_ascii=False, separators=(",", ":"), default=str).encode()
-    ).hexdigest()
+    return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,9 +18,7 @@ class Identity:
     stable: bool
 
 
-def identify(
-    tenant, bot, event, ctx: PermContext, raw_text: str, explicit_id: str | None = None
-) -> Identity:
+def identify(tenant, bot, event, ctx: PermContext, raw_text: str, explicit_id: str | None = None) -> Identity:
     if not ctx.session or not ctx.user_id or not ctx.scene_id or not ctx.scene_type:
         raise ValueError("Missing trusted identity")
     parent = ctx.session.scene.parent

@@ -7,8 +7,7 @@ import nonebot
 
 nonebot.init(
     driver="~none",
-    sqlalchemy_database_url="sqlite+aiosqlite:///"
-    + Path(uuid4().hex + ".db").absolute().as_posix(),
+    sqlalchemy_database_url="sqlite+aiosqlite:///" + Path(uuid4().hex + ".db").absolute().as_posix(),
     localstore_use_cwd=True,
 )
 from nonebot.adapters.onebot.v11 import Adapter

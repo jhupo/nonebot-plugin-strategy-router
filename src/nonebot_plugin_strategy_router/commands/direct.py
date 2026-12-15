@@ -30,19 +30,12 @@ def check_prefixes(cmd, aliases):
                 if prefix in seen or prefix in TrieRule.prefix:
                     raise ValueError(f"Duplicate command prefix: {prefix!r}")
                 seen.add(prefix)
+    return seen
 
 
 def bind_command(route, cmd, rule, aliases, force_whitespace, depth, **kwargs):
-    command = on_command(
-        cmd,
-        rule=rule,
-        aliases=aliases,
-        force_whitespace=force_whitespace,
-        _depth=depth + 1,
-        **kwargs,
-    )
+    prefixes = check_prefixes(cmd, aliases)
 
-    @command.handle()
     async def run(bot: Bot, event: Event, state: T_State):
         from ..lifecycle import runtime
 
@@ -87,10 +80,24 @@ def bind_command(route, cmd, rule, aliases, force_whitespace, depth, **kwargs):
             raise
         except Exception as exc:
             status = "failed"
-            runtime.metrics.record(
-                "failure", type(exc.__cause__ or exc).__name__, turn=turn, route=spec.route_id
-            )
+            runtime.metrics.record("failure", type(exc.__cause__ or exc).__name__, turn=turn, route=spec.route_id)
         finally:
             runtime.metrics.record("command", status, turn=turn, route=spec.route_id, start=started)
 
+    try:
+        command = on_command(
+            cmd,
+            rule=rule,
+            aliases=aliases,
+            force_whitespace=force_whitespace,
+            handlers=[run],
+            _depth=depth + 1,
+            **kwargs,
+        )
+    except Exception:
+        # NoneBot installs command prefixes before building the matcher.
+        for prefix in prefixes:
+            if prefix in TrieRule.prefix:
+                del TrieRule.prefix[prefix]
+        raise
     return command

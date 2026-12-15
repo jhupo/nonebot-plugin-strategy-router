@@ -65,11 +65,7 @@ class TaskStore:
 
     async def lock(self, db, scope):
         # UPDATE also serializes writers on SQLite, where FOR UPDATE is ignored.
-        await db.execute(
-            update(Conversation)
-            .where(Conversation.scope == scope)
-            .values(serial=Conversation.serial)
-        )
+        await db.execute(update(Conversation).where(Conversation.scope == scope).values(serial=Conversation.serial))
         row = await db.get(Conversation, scope)
         if not row:
             raise StaleTurn
@@ -77,10 +73,7 @@ class TaskStore:
 
     async def valid_epoch(self, turn):
         async with self.tx() as db:
-            return (
-                await db.scalar(select(Conversation.epoch).where(Conversation.scope == turn.scope))
-                == turn.epoch
-            )
+            return await db.scalar(select(Conversation.epoch).where(Conversation.scope == turn.scope)) == turn.epoch
 
     async def guard(self, db, claim, *, renewing=False):
         c = await self.lock(db, claim.scope)
@@ -99,11 +92,7 @@ class TaskStore:
             if renew:
                 c.expires = self.now() + self.lease
             if route:
-                await db.execute(
-                    update(Turn)
-                    .where(Turn.id == claim.turn.id)
-                    .values(status="executing", route=route)
-                )
+                await db.execute(update(Turn).where(Turn.id == claim.turn.id).values(status="executing", route=route))
 
     async def commit(self, claim, result, *, deliver=False, target=None):
         async with self.tx() as db:

@@ -31,7 +31,7 @@ lang.select("en-US")
 from fakes import RulesProvider
 from nonebot_plugin_orm import _init_orm
 
-from nonebot_plugin_strategy_router import Config, RouteSpec
+from nonebot_plugin_strategy_router import Config, RouteSpec, lifecycle, matcher
 from nonebot_plugin_strategy_router.matcher import RouteRegistry
 from nonebot_plugin_strategy_router.router import Router
 from nonebot_plugin_strategy_router.storage import TaskStore
@@ -63,9 +63,7 @@ async def db(orm):
 
 @pytest.fixture
 def bot():
-    bot = Bot(
-        SimpleNamespace(get_name=lambda: "OneBot V11", config=nonebot.get_driver().config), "42"
-    )
+    bot = Bot(SimpleNamespace(get_name=lambda: "OneBot V11", config=nonebot.get_driver().config), "42")
     bot.send = AsyncMock(return_value={"message_id": 1})
     return bot
 
@@ -105,12 +103,20 @@ def make():
         for route, handler in routes:
             if isinstance(route, str):
                 route = {"route_id": route}
-            spec = RouteSpec(
-                **{"description": route["route_id"], "permission_node": "router.use", **route}
-            )
+            spec = RouteSpec(**{"description": route["route_id"], "permission_node": "router.use", **route})
             registry.declare(spec, handler)
         registry.freeze()
         store = TaskStore(config, **({"clock": clock} if clock else {}))
         return Router(registry, provider or RulesProvider(), store)
 
     return build
+
+
+@pytest.fixture
+def router(monkeypatch):
+    registry = RouteRegistry()
+    monkeypatch.setattr(matcher, "registry", registry)
+    config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
+    instance = Router(registry, RulesProvider(), TaskStore(config))
+    monkeypatch.setattr(lifecycle, "runtime", instance)
+    return instance

@@ -12,22 +12,12 @@ from .store import PENDING, Claim
 async def cancel(db, c, now) -> bool:
     """Invalidate the previous generation inside the admission transaction."""
     scope = c.scope
-    busy = bool(
-        c.active or (c.pending and not c.pending.get("expired")) or (c.lease and c.expires > now)
-    )
+    busy = bool(c.active or (c.pending and not c.pending.get("expired")) or (c.lease and c.expires > now))
+    if not busy:
+        busy = bool(await db.scalar(select(Turn.id).where(Turn.scope == scope, Turn.status.in_(PENDING)).limit(1)))
     if not busy:
         busy = bool(
-            await db.scalar(
-                select(Turn.id).where(Turn.scope == scope, Turn.status.in_(PENDING)).limit(1)
-            )
-        )
-    if not busy:
-        busy = bool(
-            await db.scalar(
-                select(Outbox.turn_id)
-                .where(Outbox.scope == scope, Outbox.status == "pending")
-                .limit(1)
-            )
+            await db.scalar(select(Outbox.turn_id).where(Outbox.scope == scope, Outbox.status == "pending").limit(1))
         )
     c.epoch += 1
     c.version += 1
@@ -35,9 +25,7 @@ async def cancel(db, c, now) -> bool:
     c.expires = 0
     c.pending = None
     if c.active:
-        await db.execute(
-            update(Task).where(Task.id == c.active, Task.scope == scope).values(status="cancelled")
-        )
+        await db.execute(update(Task).where(Task.id == c.active, Task.scope == scope).values(status="cancelled"))
     c.active = None
     await db.execute(
         update(Turn)
@@ -61,9 +49,7 @@ async def admit(store, identity, command="", payload=None):
             raise Rejected("duplicate", "")
         if not command:
             count = await db.scalar(
-                select(func.count())
-                .select_from(Turn)
-                .where(Turn.scope == scope, Turn.status.in_(PENDING))
+                select(func.count()).select_from(Turn).where(Turn.scope == scope, Turn.status.in_(PENDING))
             )
             if count >= 1 + store.config.strategy_router_session_queue_size:
                 raise Rejected("busy", "error.queue_full")
@@ -97,12 +83,7 @@ async def claim(store, turn, *, replay=False):
             if replay:
                 raise StaleTurn
             return None
-        queue = (
-            select(Turn)
-            .where(Turn.scope == turn.scope, Turn.status.in_(PENDING))
-            .order_by(Turn.seq)
-            .limit(1)
-        )
+        queue = select(Turn).where(Turn.scope == turn.scope, Turn.status.in_(PENDING)).order_by(Turn.seq).limit(1)
         head = await db.scalar(queue)
         if head is None or head.id != turn.id:
             return None

@@ -67,11 +67,7 @@ async def receipt(store, turn_id, status, receipt=None):
                     c.pending = {**c.pending, "ready": True, "created": store.now()}
         if status in ("sent", "cancelled", "unknown"):
             values.update(text=None, target=None)
-        await db.execute(
-            update(Outbox)
-            .where(Outbox.turn_id == turn_id, Outbox.status == "sending")
-            .values(**values)
-        )
+        await db.execute(update(Outbox).where(Outbox.turn_id == turn_id, Outbox.status == "sending").values(**values))
 
 
 async def reconcile(store, turn_id: str, *, delivered: bool) -> bool:

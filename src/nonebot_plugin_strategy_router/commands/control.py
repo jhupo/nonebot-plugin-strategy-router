@@ -66,6 +66,4 @@ async def cancel(bot: Bot, event: Event, matcher: Matcher):
 
 @route.assign("forget")
 async def forget(bot: Bot, event: Event, matcher: Matcher, answer: Match[str]):
-    await submit(
-        bot, event, matcher, action="forget", argument=answer.result if answer.available else ""
-    )
+    await submit(bot, event, matcher, action="forget", argument=answer.result if answer.available else "")

@@ -12,7 +12,8 @@ from ..i18n import msg
 from ..storage.models import Task
 from ..storage.tasks import history as history_for
 from ..types import RouteContext, RouteResult, TurnResult
-from .selection import compatible, version
+from .context import ATTACHMENT_KINDS, expected, version
+from .selection import compatible
 
 
 async def check(access, binding, task=None, *, event=None):
@@ -34,10 +35,14 @@ async def invoke(matcher, bot, request, ctx, stack, cache):
             raise RuntimeError("Route handler failed") from exc
     if deadline.expired():
         raise TimeoutError
+    if not matcher.handled and result is None:
+        raise Rejected("no_match", "route.no_match")
     if result is None or isinstance(result, (str, Message)):
         result = RouteResult(result)
     if not isinstance(result, RouteResult):
         raise TypeError("Expected RouteResult, Message or str")
+    if result.status == "need_input" and ATTACHMENT_KINDS.intersection(result.missing) - binding.spec.accepts:
+        raise ValueError("Cannot request an attachment the route does not accept")
     if result.status == "working" and binding.spec.affinity == "none":
         raise ValueError("An unbound route must complete or ask for input")
     if request.notice and result.status not in ("done", "failed"):
@@ -63,12 +68,20 @@ class RouteExecutor:
         match = await access.matches.get(binding, request)
         if match is None:
             raise Rejected("no_match", "route.no_match")
+        if (needs := expected(task)) and not set(needs).intersection(a.kind for a in request.attachments):
+            # No handler will run. Finish rule cleanup before changing task ownership.
+            await access.matches.stack.aclose()
+            await check(access, binding, task, event=request.event)
+            if task.status == "suspended":
+                task.status = "waiting_input"
+                task.updated = self.store.now()
+                claim.task = task
+                claim.clear = False
+            return TurnResult("need_input", msg.file.missing(), task.route, task.id)
         matcher, cache = match
         details = task.details if task else {}
         task_id = task.id if task else uuid4().hex
-        history = (
-            await history_for(self.store, task) if task and spec.context_scope != "none" else ()
-        )
+        history = await history_for(self.store, task) if task and spec.context_scope != "none" else ()
         ctx = RouteContext(
             spec.route_id,
             task_id,
@@ -88,9 +101,7 @@ class RouteExecutor:
         start = time.monotonic()
         result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
         await self.store.verify(claim)
-        self.metrics.record(
-            "handler", result.status, turn=claim.turn.id, route=spec.route_id, start=start
-        )
+        self.metrics.record("handler", result.status, turn=claim.turn.id, route=spec.route_id, start=start)
         await check(access, binding, task, event=request.event)
         if result.status == "out_of_scope":
             if not task or rerouted:
@@ -98,9 +109,7 @@ class RouteExecutor:
             self.prompts.remember(claim, "reroute", request)
             return TurnResult("confirm", msg.prompt.reroute())
         if result.status != "failed" and not request.notice:
-            status = {"working": "active", "need_input": "waiting_input", "done": "completed"}[
-                result.status
-            ]
+            status = {"working": "active", "need_input": "waiting_input", "done": "completed"}[result.status]
             claim.task = Task(
                 id=task_id,
                 scope=claim.scope,
@@ -110,8 +119,18 @@ class RouteExecutor:
                 status=status,
                 updated=self.store.now(),
                 details={
+                    "provider": self.store.provider_id,
+                    "context_scope": spec.context_scope,
+                    "seq": claim.turn.seq,
+                    "epoch": claim.turn.epoch,
                     "missing": list(result.missing) if status == "waiting_input" else [],
-                    "summary": result.summary[:512] or details.get("summary", ""),
+                    "summary": result.summary[:512]
+                    or (
+                        details.get("summary", "")
+                        if details.get("provider") == self.store.provider_id
+                        and details.get("context_scope") == spec.context_scope
+                        else ""
+                    ),
                     "question": result.question[:256],
                     "resume_ref": result.resume_ref,
                 },
@@ -119,10 +138,13 @@ class RouteExecutor:
             claim.clear = status == "completed" and spec.affinity == "none"
             if spec.context_scope != "none":
                 claim.history = {
+                    "share_with": (
+                        self.store.provider_id
+                        if (spec.context_scope == "task" and self.store.config.strategy_router_history_turns)
+                        else None
+                    ),
                     "text": request.text[:4096],
-                    "reply": result.display_text[:4096]
-                    if isinstance(result.display_text, str)
-                    else None,
+                    "reply": result.display_text[:4096] if isinstance(result.display_text, str) else None,
                     "status": result.status,
                 }
         return TurnResult(

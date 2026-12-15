@@ -2,7 +2,6 @@ import asyncio
 from typing import Annotated
 
 import pytest
-from fakes import RulesProvider
 from nonebot.adapters import Bot, Event, Message
 from nonebot.adapters.onebot.v11 import MessageSegment, PrivateMessageEvent
 from nonebot.matcher import Matcher, current_event, current_matcher, matchers
@@ -12,26 +11,15 @@ from nonebot.typing import T_State
 from uniperm import grant_subject, revoke_subject
 
 from nonebot_plugin_strategy_router import (
-    Config,
     RouteContext,
     RouteResult,
-    lifecycle,
-    matcher,
     on_route,
 )
-from nonebot_plugin_strategy_router.matcher import RouteRegistry
-from nonebot_plugin_strategy_router.router import Router
-from nonebot_plugin_strategy_router.storage import TaskStore
 
 
 @pytest.fixture
-def routed(monkeypatch):
-    registry = RouteRegistry()
-    monkeypatch.setattr(matcher, "registry", registry)
+def routed(router):
     demo = on_route("demo", "demo", permission_node="router.use", accepts={"text", "file"})
-    config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
-    router = Router(registry, RulesProvider(), TaskStore(config))
-    monkeypatch.setattr(lifecycle, "runtime", router)
     return demo, router
 
 
@@ -69,9 +57,7 @@ async def test_native_handler_chain(routed, bot, event):
     router.registry.freeze()
     with pytest.raises(RuntimeError):
         demo.handle()(unreachable)
-    original = event(
-        [MessageSegment.text("  demo\n"), MessageSegment("file", {"name": "a", "file_id": "test"})]
-    )
+    original = event([MessageSegment.text("  demo\n"), MessageSegment("file", {"name": "a", "file_id": "test"})])
     await handle_event(bot, original)
     assert len(seen) == 4 and seen[0] == "open" and seen[3] == "close"
     sender, incoming, local, state = seen[1]

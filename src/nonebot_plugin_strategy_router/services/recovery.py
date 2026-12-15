@@ -23,9 +23,7 @@ async def _recover_turn(router, turn):
             await recovery.expire(store, turn)
         return
     bot, event = restored
-    result = await router.dispatch(
-        bot, event, send=True, replay=turn, event_id=turn.payload.get("event_id")
-    )
+    result = await router.dispatch(bot, event, send=True, replay=turn, event_id=turn.payload.get("event_id"))
     if result.status in ("denied", "ignored", "invalid", "unavailable"):
         await recovery.expire(store, turn)
 

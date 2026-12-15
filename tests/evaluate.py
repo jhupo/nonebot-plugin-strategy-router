@@ -1,0 +1,88 @@
+"""Explicit pytest target for live scoring. Never collected by the default suite."""
+
+import json
+import os
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from nonebot_plugin_strategy_router import Config, ProviderError, RouteOption, RouteState
+from nonebot_plugin_strategy_router.providers.loader import load_provider
+
+SKILLS = {"weather": "Provide weather forecasts.", "sales": "Analyze sales results and reports."}
+
+
+def cases():
+    path = Path(__file__).parent / "fixtures" / "multiturn.json"
+    for group in json.loads(path.read_text("utf-8-sig")):
+        options = {}
+        for label in group["options"]:
+            skill, action = label.split(":")
+            notes = {}
+            if action == "resume":
+                notes = dict(
+                    summary="Q4 sales analysis",
+                    question="Upload your sales workbook",
+                    expected=("file",),
+                    waiting_input=True,
+                )
+            options[label] = RouteOption(description=SKILLS[skill], action=action, **notes)
+        for text, wanted, *attachments in group["cases"]:
+            state = RouteState(text=text, attachments=attachments[0] if attachments else (), **group["state"])
+            yield state, options, wanted
+
+
+async def test_live_routing():
+    backend = os.getenv("ROUTER_EVAL_PROVIDER")
+    if backend not in {"openai", "jev"}:
+        pytest.skip("Set ROUTER_EVAL_PROVIDER and ROUTER_EVAL_KEY to opt in")
+    settings = {
+        f"strategy_router_{key}": os.environ[f"ROUTER_EVAL_{key.upper()}"]
+        for key in ("model", "baseurl", "reasoning_effort")
+        if f"ROUTER_EVAL_{key.upper()}" in os.environ
+    }
+    config = Config(
+        strategy_router_provider=backend,
+        strategy_router_key=os.environ["ROUTER_EVAL_KEY"],
+        **settings,
+    )
+    provider = load_provider(config)
+    expected, correct, outcomes = Counter(), Counter(), Counter()
+    changes = 0
+    try:
+        await provider.startup()
+        for index, (state, options, wanted) in enumerate(cases(), 1):
+            predictions = []
+            for order in (list(options), list(reversed(options))):
+                labels = {f"c{i}": name for i, name in enumerate(order, 1)}
+                try:
+                    decision = await provider.decide(state=state, options={k: options[v] for k, v in labels.items()})
+                    actual = labels[decision.key] if decision.key else decision.status
+                except ProviderError:
+                    actual = "provider_error"
+                predictions.append(actual)
+                group = wanted.split(":")[-1]
+                expected[group] += 1
+                outcomes[actual.split(":")[-1]] += 1
+                if actual == wanted:
+                    correct[group] += 1
+                else:
+                    print(f"case={index} expected={wanted} actual={actual}")
+            changes += predictions[0] != predictions[1]
+    finally:
+        await provider.aclose()
+    print(
+        json.dumps(
+            {
+                "provider": backend,
+                "model": config.strategy_router_model,
+                "requests": expected.total(),
+                "correct": correct,
+                "expected": expected,
+                "outcomes": outcomes,
+                "order_changes": changes,
+            }
+        )
+    )
+    assert expected and not outcomes["provider_error"]

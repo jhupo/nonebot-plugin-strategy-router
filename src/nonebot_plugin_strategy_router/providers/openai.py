@@ -13,9 +13,7 @@ class OpenAIProvider(HTTPProvider):
         super().__init__(config, "openai", "/responses", transport=transport)
         self.reasoning_effort = config.strategy_router_reasoning_effort
 
-    async def decide(
-        self, *, state: RouteState, options: Mapping[str, RouteOption]
-    ) -> RouteDecision:
+    async def decide(self, *, state: RouteState, options: Mapping[str, RouteOption]) -> RouteDecision:
         if not options:
             return RouteDecision.no_match()
         request = RouteInput(state=state, options=options)
@@ -40,11 +38,7 @@ class OpenAIProvider(HTTPProvider):
             payload["reasoning"] = {"effort": self.reasoning_effort}
         result = await self.post(payload)
         try:
-            if (
-                result["status"] != "completed"
-                or result.get("error")
-                or result.get("incomplete_details")
-            ):
+            if result["status"] != "completed" or result.get("error") or result.get("incomplete_details"):
                 raise ValueError
             messages = [m for m in result["output"] if m["type"] == "message"]
             (message,) = messages

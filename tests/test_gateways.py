@@ -1,7 +1,9 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+from nonebot import get_driver
 from nonebot.adapters.onebot.v11 import GroupUploadNoticeEvent, Message, MessageSegment
 from nonebot.message import handle_event
+from nonebot.rule import TrieRule, command
 
 from nonebot_plugin_strategy_router import RouteResult, lifecycle
 
@@ -78,11 +80,7 @@ async def test_command_boundaries_and_native_files(make, event, bot, monkeypatch
     ):
         await handle_event(bot, event(text))
     assert not seen and not r.provider.calls
-    e = event(
-        Message(
-            [MessageSegment.text("analyze  "), MessageSegment("file", {"name": "private-file"})]
-        )
-    )
+    e = event(Message([MessageSegment.text("analyze  "), MessageSegment("file", {"name": "private-file"})]))
     await handle_event(bot, e)
     assert len(seen) == 1 and seen[0][0] is e.message
     assert seen[0][1] == "analyze" and "private-file" not in str(r.provider.calls)
@@ -142,3 +140,47 @@ async def test_platform_message_id_reused_by_another_user(make, event, bot, monk
         "No tasks are available.",
         "There is no active task to cancel.",
     ]
+
+
+async def test_empty_prefix_reuses_native_command_state(make, bot, event, monkeypatch):
+    async def handler(message):
+        return "ok"
+
+    router = make(("demo", handler))
+    monkeypatch.setattr(lifecycle, "runtime", router)
+    monkeypatch.setattr(get_driver().config, "command_start", {"", "!"})
+    monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
+    command("lookup")
+    parse = Mock(wraps=TrieRule.get_value)
+    monkeypatch.setattr(TrieRule, "get_value", parse)
+    await handle_event(bot, event("natural message"))
+    assert parse.call_count == 1 and bot.send.await_count == 1
+    parse.reset_mock()
+    assert (await router.dispatch(bot, event("another request"))).status == "done"
+    assert parse.call_count == 1
+    for text in ("lookup item", "!unregistered"):
+        assert (await router.dispatch(bot, event(text))).status == "ignored"
+    assert len(router.provider.calls) == 2
+
+
+async def test_native_attachment_scanned_once_and_empty_turn_does_not_consume_it(make, bot, event, monkeypatch):
+    from nonebot_plugin_strategy_router.events import messages
+
+    seen = []
+
+    async def handler(message, *, ctx):
+        seen.append(ctx.attachments)
+        return "ok"
+
+    router = make(({"route_id": "demo", "accepts": ["text", "file"]}, handler))
+    monkeypatch.setattr(lifecycle, "runtime", router)
+    scan = Mock(wraps=messages.inspect_segments)
+    monkeypatch.setattr(messages, "inspect_segments", scan)
+    upload = event([MessageSegment("file", {"name": "sample"})])
+    await handle_event(bot, upload)
+    scan.assert_called_once_with(upload.message)
+    await handle_event(bot, event("   "))
+    await handle_event(bot, event([MessageSegment.at(42)]))
+    assert bot.send.await_count == 1
+    await handle_event(bot, event("analyze"))
+    assert seen[0][0].previous and seen[0][0].segment is upload.message[0]

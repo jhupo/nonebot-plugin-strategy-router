@@ -21,16 +21,14 @@ async def test_sticky(make, event, bot):
 
 async def test_fill(make, event, bot):
     async def weather(message, *, ctx):
-        return (
-            "sunny" if ctx.missing else RouteResult("which city?", "need_input", missing=("city",))
-        )
+        return "sunny" if ctx.missing else RouteResult("which city?", "need_input", missing=("city",))
 
     r = make(("weather", weather))
     a = await r.dispatch(bot, event())
     b = await r.dispatch(bot, event("Hangzhou"))
     c = await r.dispatch(bot, event())
     assert a.status == "need_input" and a.task_id == b.task_id != c.task_id
-    assert len(r.provider.calls) == 2
+    assert len(r.provider.calls) == 3
 
 
 async def test_prefer_original_and_new_task(make, event, bot):
@@ -40,7 +38,7 @@ async def test_prefer_original_and_new_task(make, event, bot):
         seen.append((message, ctx))
         return RouteResult("ok", "working")
 
-    r = make(({"route_id": "kb", "affinity": "prefer"}, kb))
+    r = make(({"route_id": "kb", "affinity": "prefer"}, kb), strategy_router_confirm_switch=True)
     a = await r.dispatch(bot, event("kb leave"))
     b = await r.dispatch(bot, event("what about probation"))
     assert a.task_id == b.task_id
@@ -71,17 +69,11 @@ async def test_out_of_scope_and_resume(make, event, bot):
     assert len(r.provider.calls) == 1 and not seen
     assert (await r.dispatch(bot, event("yes"))).message == "fine"
     assert seen[0] is original.message and len(r.provider.calls) == 2
-    assert (
-        await r.dispatch(bot, event("/route resume " + a.task_id[:10]), command=True)
-    ).status == "resumed"
-    assert (await r.dispatch(bot, event("/route status"), command=True)).message.startswith(
-        a.task_id[:10]
-    )
+    assert (await r.dispatch(bot, event("/route resume " + a.task_id[:10]), command=True)).status == "resumed"
+    assert (await r.dispatch(bot, event("/route status"), command=True)).message.startswith(a.task_id[:10])
     await r.dispatch(bot, event("/route forget"), command=True)
     assert (await r.dispatch(bot, event("yes"))).status == "forgotten"
-    assert (
-        await r.dispatch(bot, event("/route tasks"), command=True)
-    ).message == "No tasks are available."
+    assert (await r.dispatch(bot, event("/route tasks"), command=True)).message == "No tasks are available."
 
 
 async def test_expiry_and_completion(make, event, bot):
@@ -118,7 +110,5 @@ async def test_new_is_a_local_pause_and_can_be_resumed(make, event, bot):
     assert (await r.dispatch(bot, event("/route new"), command=True)).status == "ready"
     assert len(r.provider.calls) == 1
     assert (await r.dispatch(bot, event("failed"))).status == "failed"
-    assert (
-        await r.dispatch(bot, event("/route resume " + a.task_id), command=True)
-    ).status == "resumed"
+    assert (await r.dispatch(bot, event("/route resume " + a.task_id), command=True)).status == "resumed"
     assert (await r.dispatch(bot, event("continue"))).task_id == a.task_id

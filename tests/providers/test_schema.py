@@ -11,6 +11,7 @@ from nonebot_plugin_strategy_router import (
     RouteInput,
     RouteOption,
     RouteState,
+    RouteTurn,
 )
 from nonebot_plugin_strategy_router.providers.jev import JevProvider
 from nonebot_plugin_strategy_router.providers.openai import OpenAIProvider
@@ -41,10 +42,15 @@ async def test_shared_prompt_input_and_output():
         )
 
     state = RouteState(
-        text="compare with yesterday", attachments=("file",), summary="sales", question="Which day?"
+        text="compare with yesterday",
+        attachments=("file",),
+        summary="sales",
+        question="Which day?",
+        status="waiting_input",
+        history=(RouteTurn(text="preview", reply="Which day?"),),
     )
     options = {
-        "c1": RouteOption(description="weather"),
+        "c1": RouteOption(description="weather", action="resume", summary="Paris forecast"),
         "c2": RouteOption(description="sales", continuation=True),
     }
     for backend, cls in (("openai", OpenAIProvider), ("jev", JevProvider)):
@@ -56,19 +62,19 @@ async def test_shared_prompt_input_and_output():
         provider = cls(config, transport=httpx.MockTransport(respond))
         try:
             assert await provider.decide(state=state, options={}) == RouteDecision.no_match()
-            assert await provider.decide(state=state, options=options) == RouteDecision.matched(
-                "c2"
-            )
+            assert await provider.decide(state=state, options=options) == RouteDecision.matched("c2")
         finally:
             await provider.aclose()
     openai, jev = requests
     assert openai["input"] == jev["state"]
+    wire = json.loads(jev["state"])
+    assert wire["state"]["history"] == [{"text": "preview", "reply": "Which day?"}]
+    assert wire["options"]["c1"]["action"] == "resume"
+    assert wire["options"]["c2"]["action"] == "continue"
+    assert "continuation" not in wire["options"]["c2"]
     assert RouteInput.model_validate_json(jev["state"]) == RouteInput(state=state, options=options)
     prompt = (
-        files("nonebot_plugin_strategy_router.providers")
-        .joinpath("routing.md")
-        .read_text(encoding="utf-8")
-        .strip()
+        files("nonebot_plugin_strategy_router.providers").joinpath("routing.md").read_text(encoding="utf-8").strip()
     )
     assert prompt.startswith("# Role") and openai["instructions"].startswith(prompt)
     assert all(q["instructions"].startswith(prompt) for q in jev["questions"].values())
@@ -91,17 +97,11 @@ async def test_shared_prompt_input_and_output():
     ],
 )
 async def test_invalid_jev_answers(fits):
-    transport = httpx.MockTransport(
-        lambda req: httpx.Response(200, json={"answers": {"fits": fits}})
-    )
-    provider = JevProvider(
-        Config(strategy_router_provider="jev", strategy_router_key="test"), transport=transport
-    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"answers": {"fits": fits}}))
+    provider = JevProvider(Config(strategy_router_provider="jev", strategy_router_key="test"), transport=transport)
     try:
         with pytest.raises(ProviderError):
-            await provider.decide(
-                state=RouteState(text="test"), options={"c1": RouteOption(description="test")}
-            )
+            await provider.decide(state=RouteState(text="test"), options={"c1": RouteOption(description="test")})
     finally:
         await provider.aclose()
 

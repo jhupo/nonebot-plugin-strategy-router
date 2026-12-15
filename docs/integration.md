@@ -25,6 +25,22 @@ async def count(event: Event, message: Message = EventMessage()):
 - `await demo.finish(message)` 暂存回复并终止处理链；`await demo.finish()` 只终止。普通函数无返回值时继续下一个处理器，全部运行结束且没有回复就静默完成。无需 `ctx` 或 `RouteResult`。
 - `await demo.send(message)` 暂存回复但不终止。每轮最多一条托管回复，不支持适配器发送选项或即时回执；不要再 `finish(另一条消息)` 或返回第二条结果。Router 复核权限、取消并提交后才投递。直接调用 `bot.send()` 会绕过这些保护。
 
+### `on_route` 支持哪些 Matcher 能力
+
+`on_route()` 返回 `type[RouteMatcher]`，不是全局监听器。最少只写 `route_id`、`description`、`permission_node` 和一个异步 `@route.handle()`。自然消息先按权限和规则过滤候选，只有命中的业务处理链会运行。未命中候选的规则仍可能被求值，规则和依赖不要执行不可逆操作。
+
+| 需要做什么 | 接口与约束 |
+| --- | --- |
+| 描述能力 | `route_id` 是持久化标识。`description`、`when_to_use`、`when_not_to_use` 可能发给模型，不要放用户信息。`route.spec` 可查看归一化后的只读声明。 |
+| 限制访问 | `permission_node` 必填，`private_only`、原生 `permission` 和 `rule` 可选。`requires` 是模块名集合。`effect` 当前只接受 `read`，不是阻止业务代码写入的沙箱。 |
+| 处理消息和通知 | `event_types` 默认仅 `message`；`notice` 需宿主指定目标。`accepts` 默认仅 `text`。`formats`、`max_bytes` 限制附件；`timeout` 是业务执行秒数，不能延长全局轮次上限。 |
+| 执行处理链 | `handlers` 先于 `@route.handle()`；支持 `state`、`Depends` 和 `parameterless`。`route.skip()` **不加 await**，撤销该处理器暂存的回复并尝试下一个，之前处理器的回复保留。全部跳过返回 `no_match`，不新建或切换任务；正常执行但不回复是静默 `done`。 |
+| 选用会话能力 | `affinity` 决定追问策略，`context_scope` 控制上下文；`revision` 和 `resume_version` 关联恢复兼容性。`input_schema`、`result_schema` 只校验业务数据，不改原文。 |
+| 绑定独立命令 | `cmd` 是可选的第二个入口。`route.command_matcher` 是注册时生成的原生类；未创建时为 `None`。`priority`、`block`、`temp`、`expire_time`、`aliases`、`force_whitespace` 不传 `cmd` 就不能设置。 |
+| 等下一轮 | `got()`、`receive()` 在声明时拒绝；`pause()`、`reject()`、`reject_arg()`、`reject_receive()` 在调用时报错，本轮失败且不发送暂存回复。需要原生临时 Matcher 时，由独立 `on_message()` 或 `on_command()` 持有会话，不要让两个入口抢同一条补参。 |
+
+`need_input` 的 `missing` 是非空字段名元组，例如 `("city",)`，不是 `"city"`。请求 `file`、`image`、`audio`、`video` 时要在 `accepts` 声明对应类别，否则本轮失败，不保存无法完成的等待任务。`RouteContext` 也可由嵌套 `Depends` 和无参数依赖注入，先传文件再补说明时仍能取得原附件。
+
 ### 注册参数与独立命令
 
 `route_id`、`description` 和 `permission_node` 描述业务能力，不是命令名。无需手动拼命令，也不把普通消息发回 `handle_event()`。以下示例假设已声明 `demo.read`：
@@ -55,7 +71,7 @@ async def handle(user: PermCtx, state: T_State, message: Message = EventMessage(
 - **自然消息**：先检查 UniPerm 节点、原生 `permission` 和 `rule`，未通过的候选不交给 Provider。显式直达、粘性追问也检查权限和规则。`handlers` 可预置异步处理器，随后用 `@lookup.handle()` 追加。`_depth` 供包装函数修正源码位置。
 - **原样交付**：同进程使用收到的 Bot、Event 和原生消息，不以 `ctx.text` 替代。`state=` 设置默认值；入口 `T_State` 按候选浅拷贝，规则写入传给命中处理器。宿主也可用 `dispatch(bot, event, state=state)` 传入。对象值按引用保留，请勿修改共享嵌套对象。入口状态不写入事件快照，重启恢复时需由规则重新建立。
 - **独立命令**：仅设置 `cmd` 时额外注册原生 `on_command`。`cmd`、`aliases`、`force_whitespace`、`rule`、`permission`、`state`、`priority`、`block`、`temp` 和 `expire_time` 使用 NoneBot 语义。命令前缀和分隔符来自宿主。示例在默认前缀和分隔符下支持 `/stock.read red`、`/lookup red`。`EventMessage()` 保留命令头；命令入口可通过 `Command()`、`CommandArg()` 读取解析结果。自然消息没有命令时，两者返回 `None`，建议使用可选类型。直接调用 `dispatch()` 和恢复待确认消息时，若缺少命令状态，路由会在规则执行前调用 NoneBot 的 `TrieRule` 补齐。
-- **命令边界**：业务命令必须通过 `router.use` 和业务权限检查，直接运行同一处理链，不进入 Provider、对话队列、历史或待发箱，不受 `/route cancel` 取消。该入口只接受单轮 `done` 或 `failed`；如要保持多轮，使用自然消息。注册前按宿主 `COMMAND_START` 和 `COMMAND_SEP` 展开命令及别名；与已有 NoneBot 命令前缀完全相同或声明内重复时抛出 `ValueError`，不会留下半注册路由。无法预判后加载插件或独立解析器的命令，请避免重名。插件关闭或 `api_only` 不安装快捷命令。
+- **命令边界**：业务命令必须通过 `router.use` 和业务权限检查，直接运行同一处理链，不进入 Provider、对话队列、历史或待发箱，不受 `/route cancel` 取消。该入口只接受单轮 `done` 或 `failed`；如要保持多轮，使用自然消息。注册前按宿主 `COMMAND_START` 和 `COMMAND_SEP` 展开命令及别名；与已有 NoneBot 命令前缀完全相同或声明内重复时抛出 `ValueError`，不会留下半注册路由。原生命令构造失败时撤销本次路由和新加的前缀，修正参数后可重新声明。无法预判后加载插件或独立解析器的命令，请避免重名。插件关闭或 `api_only` 不安装快捷命令。
 - **用户信息**：`PermCtx` 是 UniPerm 原生依赖，提供 `user_id`、`user_name`、`scene_id`、`scene_type`、`roles` 和 `session`。角色和用户信息只用于本地判断，Router 不自动放入 Provider 输入或日志。
 
 ### 需要多轮任务时
@@ -98,7 +114,8 @@ async def inspect_report(message: Message, *, ctx: RouteContext):
 - **附件**：`ctx.attachments` 提供 `index`、`kind`、`segment`、`previous`。用户先传文件后说明用途时，上一轮引用标为 `previous=True`，索引指向上一条消息；没有 `ctx` 的 Handler 会要求同条重发。`max_bytes`、`formats` 只检查段元数据，声明限制但元数据缺失会拒绝。`expires_at` 为 Unix 秒。下载权限、实际类型、内容检查与存储由业务负责。Router 不自动访问链接。
 - **上下文**：`ctx.task_id` 跨轮稳定；`ctx.turn_id` 标识本轮。`history` 最多含本任务最近 20 条记录，`missing`、`summary`、`resume_ref` 来自业务上一次返回。长任务应响应协程取消并检查 `ctx.cancelled.is_set()`。不要把用户状态放在共享 Handler 或 Provider 实例上。
 - **结构化数据**：`input_schema` 和 `result_schema` 接受 Pydantic 模型类。业务自行解析后调用 `ctx.validate_input(data)`；返回 `done` 时校验 `RouteResult.data`。`data`、`sources` 只交给调用者，不作为聊天文本发送。
-- **会话策略**：`none` 完成后解绑，不能返回 `working`；`sticky` 活跃时直达；`prefer` 每轮一次分类，建议换题须确认。`need_input` 必须有提示和非空 `missing`，优先于所有亲和策略。`done` 后的 `sticky` 或 `prefer` 在追问期内仅作为继续候选。`out_of_scope` 要等本人确认才重选一次，不能先做有副作用的操作。`failed` 不会自动改派。
+- **会话策略**：默认 `prefer`，文本补参、纠正、追问和插问由一次分类区分，明确换题默认不确认。`sticky` 的 `working` 和 `need_input` 不经过语义选路。`none` 完成即解绑，不能返回 `working`。`need_input` 需要提示和非空 `missing`；使用 `file`、`image`、`audio`、`video` 声明附件类别。`done` 后的 `sticky` 和 `prefer` 仅在追问期内提供继续候选。`out_of_scope` 需要确认后重选；`failed` 不自动改派。
+- **默认不需要额外返回值**：普通 `finish()` 表示本轮完成。能否识别省略句取决于模型收到的证据；可按部署授权启用 `STRATEGY_ROUTER_HISTORY_TURNS`，也可显式返回可外发的 `summary` 和 `question`。私人恢复引用只放 `resume_ref`。本地 `ctx.history` 的 20 条上限和模型历史的 0–3 条是两个独立限制。
 - **可见性**：`context_scope="task"` 允许必要的摘要和问题参与分类；`"none"` 不写本路由历史、不向模型附加历史摘要，仍保留任务控制信息；`"local"` 不作为自动分类候选，只适用于显式直达等本地路径。不要在 `summary`、`question` 和 `resume_ref` 放密钥。`private_only=True` 限制私聊。首版拒绝 `effect="write"`。
 
 ## 2. 自有入口、通知与发送责任
@@ -156,23 +173,25 @@ class RulesProvider(Provider):
 
 保存到 `mybot/rules.py` 后设置 `STRATEGY_ROUTER_PROVIDER=mybot.rules:RulesProvider`。如果模块末尾写 `Provider = RulesProvider`，可直接配置 `mybot.rules`。无需注册函数。模块必须可信且可导入，具体类须能无参实例化。可覆写异步 `startup()`、`aclose()` 复用并释放资源。
 
-`options` 的键只对本轮有效。相同业务可能有“继续”和“新建”两个键，区分 `option.continuation`，不要缓存键。空候选不调用；单候选也允许拒识。分类故障抛出 `ProviderError`，仅在确定是瞬时故障时指定 `retryable=True`。不得在 Provider 中调用业务、发送消息或更新会话。更完整的状态机见[设计第 5 节](design.md#5-任务与多轮状态机)。
+`options` 的键只对本轮有效。相同业务可能同时出现 `continue`、`new` 和多个 `resume`，必须使用 `option.action`，不要缓存键。旧 Python 构造参数和只读属性 `continuation` 仅兼容当前任务继续的判断；序列化不再输出该字段。空候选不调用；单候选也允许拒识。分类故障抛出 `ProviderError`，仅在确定是瞬时故障时指定 `retryable=True`。不得在 Provider 中调用业务、发送消息或更新会话。更完整的状态机见[设计第 5 节](design.md#5-任务与多轮状态机)。
 
 ## 4. 分类输入与输出
 
 两种内置 Provider 都读取 [共享 Markdown](../src/nonebot_plugin_strategy_router/providers/routing.md)。这份英文 Markdown 说明角色、数据与指令的边界、续问与换题、拒识、歧义和输出约束。用户可以用不同语言提问。模板不插入原始用户文本；每次分类都把用户输入当作独立数据发送，不允许模型选择任意业务 ID 或调用工具。
 
-`RouteInput(state=state, options=options).model_dump_json()` 是统一输入。OpenAI 的 `input` 与 Jev 的 `state` 接收相同 JSON 字符串。例如：
+`RouteInput(state=state, options=options).model_dump_json()` 是统一输入。OpenAI 的 `input` 与 Jev 的 `state` 接收相同 JSON 字符串。以下省略取默认值的字段：
 
 ```json
 {
-  "state": {"text": "Compare with yesterday", "attachments": ["file"], "summary": "Sales", "question": "Which day?"},
+  "state": {"text": "Compare with yesterday", "status": "waiting_input", "attachments": ["file"], "summary": "Sales", "question": "Which day?"},
   "options": {
-    "c1": {"description": "Inspect a report", "when_to_use": "", "when_not_to_use": "", "continuation": true},
-    "c2": {"description": "Inspect a report", "when_to_use": "", "when_not_to_use": "", "continuation": false}
+    "c1": {"description": "Inspect a report", "when_to_use": "", "when_not_to_use": "", "action": "continue"},
+    "c2": {"description": "Inspect a report", "when_to_use": "", "when_not_to_use": "", "action": "new"}
   }
 }
 ```
+
+`state.history` 是按时间排序的 `RouteTurn(text, reply)`，只属于当前任务。`state.status` 为空意味着没有合格的当前任务。`expected` 是期望附件类型，不是已收到的 `attachments`。暂停任务用各自选项的 `summary`、`question`、`expected`、`waiting_input` 表达，绝不能拿当前任务历史填充暂停任务。
 
 统一输出为 `RouteDecision`，`status` 与 `key` 都必须出现。这个例子可以返回 `{"status":"matched","key":"c1"}`；无法唯一选择返回 `{"status":"ambiguous","key":null}`；没有匹配返回 `{"status":"no_match","key":null}`。`matched` 的键必须属于本轮快照，其他状态必须为空，额外字段一律拒绝。没有候选时本地拒识，不发请求。
 
@@ -193,4 +212,4 @@ text = Lang.strategy_router.task.none()
 english = Lang.strategy_router.task.none("en-US")
 ```
 
-新增语言时复制一份语言 JSON，保留字段与格式占位符，翻译内容和确认词，重启宿主。新增文案键时同步修改 `.template.json` 与所有语言文件，在资源目录执行 `python -m tarina.lang schema`，再通过 `tarina.lang.model.write_model(Path.cwd())` 更新 `model.py`，对生成文件执行 Ruff 格式化。不要手写生成类。测试会对比模板、模型、Schema 以及中英文占位符。不要在每条消息处理时调用 `lang.select()`，它会影响同一进程内的其他会话和插件。
+新增语言时复制一份语言 JSON，保留字段与格式占位符，翻译内容和确认词，重启宿主。新增文案键时同步修改 `.template.json` 与所有语言文件，在资源目录执行 `python -m tarina.lang schema`，再通过 `tarina.lang.model.write_model(Path.cwd())` 更新 `model.py`，对生成文件执行 Black 格式化（120 列），再用 Ruff 检查。不要手写生成类。测试会对比模板、模型、Schema 以及中英文占位符。不要在每条消息处理时调用 `lang.select()`，它会影响同一进程内的其他会话和插件。

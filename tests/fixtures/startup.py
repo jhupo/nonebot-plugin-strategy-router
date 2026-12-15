@@ -106,9 +106,7 @@ async def main():
         assert bot.send.await_count == 1
         if sys.argv[1] == "command":
             assert bot.send.await_args.args[1] == "No tasks are available."
-            await handle_event(
-                bot, e.model_copy(update={"message_id": 350, "message": Message("weather")})
-            )
+            await handle_event(bot, e.model_copy(update={"message_id": 350, "message": Message("weather")}))
             assert bot.send.await_count == 1
             for mid, text in enumerate(("/route forget", "/route forget yes"), 351):
                 msg = Message(text)
@@ -167,13 +165,9 @@ async def main():
                     assert bot.send.await_args.args[1] != "OK"
                     direct = current.model_copy(update={"message_id": mid + 100})
                     result = await m.dispatch(bot, direct, command=True)
-                    assert (
-                        result.status == "status" and result.message == bot.send.await_args.args[1]
-                    )
+                    assert result.status == "status" and result.message == bot.send.await_args.args[1]
             assert (
-                await m.dispatch(
-                    bot, e.model_copy(update={"message": Message("/assist status")}), command=True
-                )
+                await m.dispatch(bot, e.model_copy(update={"message": Message("/assist status")}), command=True)
             ).status == "invalid"
     await _engines[""].dispose()
     await runtime.aclose()

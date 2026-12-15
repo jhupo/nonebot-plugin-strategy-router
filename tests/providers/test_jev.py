@@ -71,10 +71,7 @@ async def test_shared_jev_profile_does_not_forward_openai_options():
     default = Config(strategy_router_provider="~jev")
     assert str(default.strategy_router_baseurl) == "https://api.typesafe.ai/v1"
     assert default.strategy_router_model == "jev-1.14.0"
-    assert (
-        cfg.provider_id
-        != Config(strategy_router_provider="jev", strategy_router_model="test-jev").provider_id
-    )
+    assert cfg.provider_id != Config(strategy_router_provider="jev", strategy_router_model="test-jev").provider_id
 
     def respond(request):
         assert str(request.url) == "https://routing.example/custom/systemone"
@@ -86,9 +83,7 @@ async def test_shared_jev_profile_does_not_forward_openai_options():
     provider = JevProvider(cfg, transport=httpx.MockTransport(respond))
     try:
         assert (
-            await provider.decide(
-                state=RouteState(text="test"), options={"c1": RouteOption(description="test")}
-            )
+            await provider.decide(state=RouteState(text="test"), options={"c1": RouteOption(description="test")})
         ).key == "c1"
     finally:
         await provider.aclose()

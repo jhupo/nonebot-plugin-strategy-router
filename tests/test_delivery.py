@@ -83,9 +83,7 @@ async def test_recover_lease(make, event, bot, monkeypatch):
         e = event("demo")
         access = Access(bot, e, "default")
         assert await access.authenticate()
-        turn = await queue.admit(
-            r.store, access.identity, payload=codec.encode(bot, e, capture(e), True)
-        )
+        turn = await queue.admit(r.store, access.identity, payload=codec.encode(bot, e, capture(e), True))
         claim = await queue.claim(r.store, turn)
         if executing:
             await r.store.verify(claim, route="demo")
@@ -117,9 +115,7 @@ async def test_gateway_change_expires_interrupted_turn(make, bot, event, monkeyp
     e = event()
     access = Access(bot, e, "default")
     assert await access.authenticate()
-    turn = await queue.admit(
-        a.store, access.identity, payload=codec.encode(bot, e, capture(e), True)
-    )
+    turn = await queue.admit(a.store, access.identity, payload=codec.encode(bot, e, capture(e), True))
     await queue.claim(a.store, turn)
     now[0] += 35
     monkeypatch.setattr(codec, "get_bots", lambda: {"42": bot})

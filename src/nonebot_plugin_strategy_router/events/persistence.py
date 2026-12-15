@@ -48,11 +48,7 @@ def decode(bot: Bot, data: dict) -> Event:
     # Only use classes already loaded by the active bot's adapter package.
     package = type(bot).__module__.rpartition(".")[0]
     module = data.get("module")
-    if (
-        not isinstance(module, str)
-        or not isinstance(data.get("model"), str)
-        or module not in sys.modules
-    ):
+    if not isinstance(module, str) or not isinstance(data.get("model"), str) or module not in sys.modules:
         raise ValueError("Invalid event model")
     if not package or not (module == package or module.startswith(package + ".")):
         raise ValueError("Unrelated event module")
@@ -62,9 +58,7 @@ def decode(bot: Bot, data: dict) -> Event:
     event = type_validate_python(model, deepcopy(raw))
     if event.model_dump(mode="json", by_alias=True) != raw:
         raise ValueError("Lossy event round trip")
-    if event.get_type() != "message" or str(getattr(event, "self_id", bot.self_id)) != str(
-        bot.self_id
-    ):
+    if event.get_type() != "message" or str(getattr(event, "self_id", bot.self_id)) != str(bot.self_id):
         raise ValueError("Stored message does not belong to this bot")
     return event
 

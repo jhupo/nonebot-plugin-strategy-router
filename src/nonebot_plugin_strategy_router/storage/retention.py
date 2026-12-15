@@ -19,8 +19,7 @@ async def cleanup(store):
         )
         await db.execute(delete(Task).where(Task.updated <= cutoff))
         await db.execute(
-            update(Conversation)
-            .where(
+            update(Conversation).where(
                 Conversation.pending.is_not(None),
                 Conversation.pending["expires"].as_float() <= store.now(),
                 Conversation.expires <= store.now(),

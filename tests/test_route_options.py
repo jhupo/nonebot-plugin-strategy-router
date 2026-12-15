@@ -12,20 +12,7 @@ from nonebot.rule import TrieRule
 from nonebot.typing import T_State
 from uniperm import PermCtx
 
-from nonebot_plugin_strategy_router import Config, lifecycle, matcher, on_route
-from nonebot_plugin_strategy_router.matcher import RouteRegistry
-from nonebot_plugin_strategy_router.router import Router
-from nonebot_plugin_strategy_router.storage import TaskStore
-
-
-@pytest.fixture
-def router(monkeypatch):
-    registry = RouteRegistry()
-    monkeypatch.setattr(matcher, "registry", registry)
-    config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
-    instance = Router(registry, RulesProvider(), TaskStore(config))
-    monkeypatch.setattr(lifecycle, "runtime", instance)
-    return instance
+from nonebot_plugin_strategy_router import on_route
 
 
 async def test_native_rule_state_permission_and_payload(router, bot, event):
@@ -271,9 +258,7 @@ async def test_dispatch_command_params(router, bot, event):
     "cmd, aliases",
     [("lookup", None), (("lookup",), None), ("other", {"stock:read"}), ("other", {("other",)})],
 )
-async def test_duplicate_prefix_never_registers_twice(
-    router, bot, event, monkeypatch, cmd, aliases
-):
+async def test_duplicate_prefix_never_registers_twice(router, bot, event, monkeypatch, cmd, aliases):
     from nonebot import get_driver
 
     monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
@@ -349,9 +334,7 @@ async def test_prompt_commit_error_releases_original(router, bot, event, monkeyp
     for key in ("a", "b"):
         on_route(key, key, permission_node="router.use", handlers=[run])
     router.registry.freeze()
-    monkeypatch.setattr(
-        router.provider, "decide", AsyncMock(return_value=RouteDecision.ambiguous())
-    )
+    monkeypatch.setattr(router.provider, "decide", AsyncMock(return_value=RouteDecision.ambiguous()))
     monkeypatch.setattr(router.store, "commit", AsyncMock(side_effect=SQLAlchemyError()))
     assert (await router.dispatch(bot, event("either"))).status == "unavailable"
     assert not router.controller.prompts.saved
@@ -369,9 +352,7 @@ async def test_restored_confirmation_rebuilds_command_state(make, bot, event):
         return "ok"
 
     def start():
-        return make(
-            ("a", handle), ("b", handle), provider=provider, strategy_router_persist_events=True
-        )
+        return make(("a", handle), ("b", handle), provider=provider, strategy_router_persist_events=True)
 
     first = start()
     original = event("either")

@@ -35,13 +35,9 @@ class Access:
         if not await self.allowed(binding.spec.permission_node):
             return False
         async with AsyncExitStack() as stack:
-            return await binding.check_perm(
-                self.bot, event if event is not None else self.event, stack, {}
-            )
+            return await binding.check_perm(self.bot, event if event is not None else self.event, stack, {})
 
     async def recheck(self):
         self.context = await resolve_context(self.bot, self.event)
-        current = identify(
-            self.tenant, self.bot, self.event, self.context, "", self.identity.event_key
-        )
+        current = identify(self.tenant, self.bot, self.event, self.context, "", self.identity.event_key)
         return current.scope == self.identity.scope and await self.allowed("router.use")

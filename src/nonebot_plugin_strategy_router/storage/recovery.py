@@ -31,12 +31,7 @@ async def scan(store):
             )
             .values(status="undeliverable", text=None, target=None)
         )
-        expired = (
-            select(Turn)
-            .where(Turn.scope.in_(failed), Turn.status.in_(PENDING))
-            .order_by(Turn.created)
-            .limit(128)
-        )
+        expired = select(Turn).where(Turn.scope.in_(failed), Turn.status.in_(PENDING)).order_by(Turn.created).limit(128)
         turns = list((await db.scalars(expired)).all())
         pending = (
             select(Outbox, Turn.route)

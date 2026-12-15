@@ -10,9 +10,7 @@ async def test_uniperm_revocation(make, event, bot):
         calls.append(message)
         return RouteResult("ok", "working")
 
-    r = make(
-        ({"route_id": "sales", "affinity": "sticky", "permission_node": "sales.read"}, handler)
-    )
+    r = make(({"route_id": "sales", "affinity": "sticky", "permission_node": "sales.read"}, handler))
     assert (await r.dispatch(bot, event(user=103))).status == "denied"
     await grant_subject("default", "router.use")
     assert (await r.dispatch(bot, event(user=103))).status == "no_match"

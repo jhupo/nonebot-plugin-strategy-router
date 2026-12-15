@@ -32,9 +32,7 @@ class Config(BaseModel):
     strategy_router_model: str = ""
     strategy_router_baseurl: HttpUrl | None = None
     strategy_router_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
-    strategy_router_reasoning_effort: (
-        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
-    ) = None
+    strategy_router_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
     strategy_router_trust_env: bool = False
     strategy_router_entry: Literal["command", "mention", "api_only"] = "mention"
@@ -45,6 +43,8 @@ class Config(BaseModel):
     strategy_router_jev_min_margin: float = Field(default=0.15, ge=0, le=1)
     strategy_router_bind_ttl_seconds: PositiveInt = 1800
     strategy_router_followup_seconds: PositiveInt = 300
+    strategy_router_history_turns: int = Field(default=0, ge=0, le=3)
+    strategy_router_confirm_switch: bool = False
     strategy_router_retention_days: PositiveInt = 7
     strategy_router_provider_timeout_seconds: PositiveFloat = 8
     strategy_router_turn_timeout_seconds: PositiveFloat = 60
@@ -82,10 +82,7 @@ class Config(BaseModel):
             str(self.strategy_router_baseurl).rstrip("/"),
             self.strategy_router_model,
         ]
-        if (
-            builtin(self.strategy_router_provider) == "openai"
-            and self.strategy_router_reasoning_effort
-        ):
+        if builtin(self.strategy_router_provider) == "openai" and self.strategy_router_reasoning_effort:
             parts.append(self.strategy_router_reasoning_effort)
         return sha256(repr(parts).encode()).hexdigest()
 
@@ -106,10 +103,7 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def check(self):
-        if (
-            self.strategy_router_provider_timeout_seconds
-            > self.strategy_router_turn_timeout_seconds
-        ):
+        if self.strategy_router_provider_timeout_seconds > self.strategy_router_turn_timeout_seconds:
             raise ValueError("Provider timeout exceeds turn budget")
         if self.strategy_router_enabled and builtin(self.strategy_router_provider) in (
             "openai",
