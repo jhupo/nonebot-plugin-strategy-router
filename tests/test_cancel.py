@@ -1,15 +1,19 @@
 import asyncio
+from typing import Annotated
 
-from fakes import RulesProvider
+from fakes import RulesExtension
+from nonebot.adapters import Message
+from nonebot.params import EventMessage
 
-from nonebot_plugin_strategy_router import RouteDecision, RouteResult
+from nonebot_plugin_strategy_router import RouteContext, RouteDecision, RouteResult
 
 
 async def test_cancel_and_late_result(make, event, bot):
     started, release = asyncio.Event(), asyncio.Event()
 
-    class Slow(RulesProvider):
-        async def decide(self, *, state, options):
+    class Slow(RulesExtension):
+        async def select(self, request):
+            state, _options = request.state, request.candidates
             if state.text == "old":
                 started.set()
                 try:
@@ -20,20 +24,21 @@ async def test_cancel_and_late_result(make, event, bot):
 
     seen = []
 
-    async def handle(message):
+    async def handle(message: Annotated[Message, EventMessage()]):
         seen.append(str(message))
         return "ok"
 
     r = make(("sales", handle), provider=Slow())
     old = asyncio.create_task(r.dispatch(bot, event("old"), send=True))
     await asyncio.wait_for(started.wait(), 3)
-    queued = asyncio.Event()
-    second = asyncio.create_task(r.dispatch(bot, event("followup"), accepted=queued.set))
-    await asyncio.wait_for(queued.wait(), 2)
+    second = asyncio.create_task(r.dispatch(bot, event("followup")))
+    async with asyncio.timeout(3):
+        while sum(map(len, r.scheduler.queues.values())) < 2:
+            await asyncio.sleep(0.01)
     cancel = event("/route cancel")
-    assert (await r.dispatch(bot, cancel, command=True)).status == "cancelled"
+    assert (await r.dispatch(bot, cancel, operation="cancel")).status == "cancelled"
     assert (await r.dispatch(bot, event("new"))).status == "done"
-    assert (await r.dispatch(bot, cancel, command=True)).status == "duplicate"
+    assert (await r.dispatch(bot, cancel, operation="cancel")).status == "duplicate"
     release.set()
     assert (await old).status == (await second).status == "cancelled"
     assert seen == ["new"] and bot.send.await_count == 0
@@ -42,7 +47,7 @@ async def test_cancel_and_late_result(make, event, bot):
 async def test_cancel_handler(make, event, bot):
     started = asyncio.Event()
 
-    async def handler(message, *, ctx):
+    async def handler(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         started.set()
         try:
             await asyncio.Event().wait()
@@ -53,6 +58,6 @@ async def test_cancel_handler(make, event, bot):
     r = make(({"route_id": "slow", "affinity": "sticky"}, handler))
     pending = asyncio.create_task(r.dispatch(bot, event(), send=True))
     await asyncio.wait_for(started.wait(), 3)
-    await r.dispatch(bot, event("/route cancel"), command=True)
+    await r.dispatch(bot, event("cancel"), operation="cancel")
     assert (await pending).status == "cancelled"
     assert not bot.send.await_count

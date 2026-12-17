@@ -1,14 +1,18 @@
+from typing import Annotated
+
 import pytest
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from nonebot.params import EventMessage
 
-from nonebot_plugin_strategy_router.events.messages import capture
-from nonebot_plugin_strategy_router.events.persistence import decode, encode
+from nonebot_plugin_strategy_router import RouteContext
+from nonebot_plugin_strategy_router.router.context import capture
+from nonebot_plugin_strategy_router.storage.event import decode, encode
 
 
 async def test_preserve_and_restore(make, event, bot):
     seen = []
 
-    async def handle(message, *, ctx):
+    async def handle(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         seen.append((message, ctx))
         return "ok"
 
@@ -28,16 +32,16 @@ async def test_preserve_and_restore(make, event, bot):
     assert result.status == "done"
     assert seen[0][0] is e.message and e.message == raw
     assert [a.index for a in seen[0][1].attachments] == [2, 4, 5]
-    assert "secret" not in str(r.provider.calls)
-    payload = encode(bot, e, capture(e), True)
+    assert "secret" not in str(r.extension.calls)
+    payload = encode(bot, e, capture(e, bot=bot), True)
     assert decode(bot, payload).message == raw
-    assert not encode(bot, e, capture(e), False)
+    assert not encode(bot, e, capture(e, bot=bot), False)
 
 
 async def test_file_before_question(make, event, bot):
     seen = []
 
-    async def handle(message, *, ctx):
+    async def handle(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         seen.append((message, ctx))
         return "ok"
 
@@ -51,18 +55,18 @@ async def test_file_before_question(make, event, bot):
 
 
 async def test_local_only_file_does_not_offer_classification(make, bot, event):
-    async def handle(message):
+    async def handle(message: Annotated[Message, EventMessage()]):
         raise AssertionError
 
     router = make(({"route_id": "local", "accepts": ["file"], "context_scope": "local"}, handle))
     e = event(Message([MessageSegment("file", {"name": "file"})]))
     assert (await router.dispatch(bot, e)).status == "incompatible"
-    assert not router.provider.calls
+    assert not router.extension.calls
 
 
 def test_stored_event_boundaries(bot, event):
     e = event()
-    data = encode(bot, e, capture(e), True)
+    data = encode(bot, e, capture(e, bot=bot), True)
     assert decode(bot, data).message == e.message
     for override in (
         {"module": "os"},
@@ -75,13 +79,13 @@ def test_stored_event_boundaries(bot, event):
     ):
         with pytest.raises(ValueError):
             decode(bot, {**data, **override})
-    assert encode(object(), e, capture(e), True) is None
+    assert encode(object(), e, capture(e, bot=bot), True) is None
 
 
 @pytest.mark.parametrize("field", ["bot", "adapter", "module", "model"])
 def test_snapshot_requires_explicit_identity(bot, event, field):
     e = event()
-    data = encode(bot, e, capture(e), True)
+    data = encode(bot, e, capture(e, bot=bot), True)
     del data[field]
     with pytest.raises(ValueError):
         decode(bot, data)
@@ -105,7 +109,7 @@ def test_non_adapter_models_are_not_loaded(bot, event):
         pass
 
     foreign = UnrelatedEvent.model_validate(e.model_dump())
-    assert encode(bot, foreign, capture(foreign), True) is None
+    assert encode(bot, foreign, capture(foreign, bot=bot), True) is None
 
 
 def test_second_adapter_without_platform_codec():
@@ -130,7 +134,7 @@ def test_second_adapter_without_platform_codec():
             "to_me": True,
         }
     )
-    data = encode(bot, e, capture(e), True)
+    data = encode(bot, e, capture(e, bot=bot), True)
     assert data is not None
     restored = decode(bot, data)
     assert type(restored) is PrivateMessageEvent

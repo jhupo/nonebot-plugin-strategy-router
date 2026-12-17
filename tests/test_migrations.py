@@ -17,6 +17,15 @@ def test_roundtrip():
             "scope",
             "seq",
         ]
+        bindings = import_module("nonebot_plugin_strategy_router.migrations.0002_route_bindings")
+        conn.exec_driver_sql(
+            "INSERT INTO router_conversation(scope,serial,epoch,version,expires) VALUES ('kept',0,0,0,0)"
+        )
+        bindings.upgrade()
+        assert len(inspect(conn).get_table_names()) == 7
+        assert {"actor", "policy"} <= {col["name"] for col in inspect(conn).get_columns("router_turn")}
+        bindings.downgrade()
+        assert conn.exec_driver_sql("SELECT scope FROM router_conversation").scalar() == "kept"
         revision.downgrade()
         assert not inspect(conn).get_table_names()
     engine.dispose()

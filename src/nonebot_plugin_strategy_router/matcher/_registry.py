@@ -1,12 +1,10 @@
 """Own local route classes and freeze them before the first dispatch."""
 
-from importlib.util import find_spec
-
 from nonebot.permission import Permission
 from nonebot.rule import Rule
 
 from ..types import RouteSpec
-from .handler import Handler, RouteMatcher
+from .handler import RouteMatcher
 
 
 class RouteRegistry:
@@ -42,28 +40,13 @@ class RouteRegistry:
         self._routes[spec.route_id] = route
         return route
 
-    def declare(self, spec: RouteSpec, handler: Handler) -> Handler:
-        existing = self.get(spec.route_id)
-        if existing and existing.spec == spec and any(h.call is handler for h in existing.handlers):
-            return handler
-        self.add(spec, handlers=[handler])
-        return handler
-
     def freeze(self) -> None:
         missing = [key for key, route in self._routes.items() if not route.handlers]
         if missing:
             raise ValueError(f"Unbound routes: {sorted(missing)}")
         for route in self._routes.values():
-            for dependency in route.spec.requires:
-                if find_spec(dependency) is None:
-                    raise ValueError(f"{route.spec.route_id}: missing {dependency}")
-        for route in self._routes.values():
             route.frozen = True
         self.frozen = True
-
-    def rollback(self, route: type[RouteMatcher]) -> None:
-        if not self.frozen and self.get(route.spec.route_id) is route:
-            del self._routes[route.spec.route_id]
 
     def get(self, key: str) -> type[RouteMatcher] | None:
         return self._routes.get(key)

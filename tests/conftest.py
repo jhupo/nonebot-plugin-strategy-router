@@ -17,18 +17,18 @@ kwargs = dict(
     sqlalchemy_database_url="sqlite+aiosqlite:///" + (Path(_tmp.name) / "router.db").as_posix(),
     alembic_startup_check=False,
     strategy_router_enabled=True,
-    strategy_router_entry="mention",
-    strategy_router_provider="fakes",
+    strategy_router_extension="fakes",
     uniperm_cache_ttl_seconds=0,
 )
 nonebot.init(**kwargs)
 nonebot.get_driver().register_adapter(Adapter)
 from tarina.lang import lang
 
+nonebot.require("uniperm")
 nonebot.require("nonebot_plugin_strategy_router")
 lang.select("en-US")
 
-from fakes import RulesProvider
+from fakes import RulesExtension
 from nonebot_plugin_orm import _init_orm
 
 from nonebot_plugin_strategy_router import Config, RouteSpec, lifecycle, matcher
@@ -48,7 +48,7 @@ def orm():
 
 
 @pytest.fixture(autouse=True)
-async def db(orm):
+async def db(orm, bot, event):
     from nonebot_plugin_orm import _engines, _metadatas
     from uniperm.cache import cache
 
@@ -57,6 +57,63 @@ async def db(orm):
     async with engine.begin() as conn:
         await conn.run_sync(_metadatas[""].drop_all)
         await conn.run_sync(_metadatas[""].create_all)
+    from nonebot_plugin_strategy_router.router.scope import Source
+    from nonebot_plugin_strategy_router.storage.models import RouteGroup
+
+    source = await Source.resolve("default", bot, event(mid=100000))
+    async with TaskStore(Config()).tx() as db:
+        db.add(
+            RouteGroup(
+                namespace=source.namespace,
+                name="suite",
+                routes=[
+                    "a",
+                    "active",
+                    "analyze",
+                    "b",
+                    "bad",
+                    "both",
+                    "demo",
+                    "demo.echo",
+                    "demo.report",
+                    "failed",
+                    "files",
+                    "first",
+                    "form",
+                    "invalid",
+                    "inventory",
+                    "item",
+                    "jev",
+                    "kb",
+                    "local",
+                    "native",
+                    "notice",
+                    "one",
+                    "openai",
+                    "other",
+                    "r",
+                    "report",
+                    "restricted",
+                    "route",
+                    "sales",
+                    "schema",
+                    "second",
+                    "secret",
+                    "skill",
+                    "skip",
+                    "slow",
+                    "stock",
+                    "test",
+                    "test.route",
+                    "two",
+                    "upload",
+                    "weather",
+                    "work",
+                ],
+                mode="auto",
+                revision="1",
+            )
+        )
     yield engine
     await engine.dispose()
 
@@ -97,17 +154,20 @@ def event():
 @pytest.fixture
 def make():
     def build(*routes, provider=None, clock=None, **overrides):
-        overrides.setdefault("strategy_router_provider", "fakes")
+        overrides.setdefault("strategy_router_extension", "fakes")
+        overrides.setdefault("strategy_router_default_groups", ("suite",))
         config = Config(strategy_router_enabled=True, **overrides)
         registry = RouteRegistry()
         for route, handler in routes:
             if isinstance(route, str):
                 route = {"route_id": route}
-            spec = RouteSpec(**{"description": route["route_id"], "permission_node": "router.use", **route})
-            registry.declare(spec, handler)
+            options = dict(route)
+            permission = options.pop("permission", None)
+            spec = RouteSpec(**{"description": route["route_id"], **options})
+            registry.add(spec, permission=permission, handlers=[handler])
         registry.freeze()
         store = TaskStore(config, **({"clock": clock} if clock else {}))
-        return Router(registry, provider or RulesProvider(), store)
+        return Router(registry, provider or RulesExtension(), store)
 
     return build
 
@@ -116,7 +176,9 @@ def make():
 def router(monkeypatch):
     registry = RouteRegistry()
     monkeypatch.setattr(matcher, "registry", registry)
-    config = Config(strategy_router_enabled=True, strategy_router_provider="fakes")
-    instance = Router(registry, RulesProvider(), TaskStore(config))
+    config = Config(
+        strategy_router_enabled=True, strategy_router_extension="fakes", strategy_router_default_groups=("suite",)
+    )
+    instance = Router(registry, RulesExtension(), TaskStore(config))
     monkeypatch.setattr(lifecycle, "runtime", instance)
     return instance

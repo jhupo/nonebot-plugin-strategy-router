@@ -8,7 +8,7 @@ from nonebot.matcher import Matcher, current_event, current_matcher, matchers
 from nonebot.message import handle_event
 from nonebot.params import Depends, EventMessage, EventPlainText
 from nonebot.typing import T_State
-from uniperm import grant_subject, revoke_subject
+from uniperm import grant_subject, require_perm, revoke_subject
 
 from nonebot_plugin_strategy_router import (
     RouteContext,
@@ -19,7 +19,7 @@ from nonebot_plugin_strategy_router import (
 
 @pytest.fixture
 def routed(router):
-    demo = on_route("demo", "demo", permission_node="router.use", accepts={"text", "file"})
+    demo = on_route("demo", "demo", accepts={"text", "file"})
     return demo, router
 
 
@@ -124,13 +124,14 @@ async def test_cancel_discards_staged_reply(routed, bot, event):
     router.registry.freeze()
     pending = asyncio.create_task(router.dispatch(bot, event(), send=True))
     await asyncio.wait_for(started.wait(), 3)
-    await router.dispatch(bot, event("/route cancel"), command=True)
+    await router.dispatch(bot, event("cancel"), operation="cancel")
     assert (await pending).status == "cancelled"
     bot.send.assert_not_awaited()
 
 
 async def test_revocation_discards_finish(routed, bot, event):
     demo, router = routed
+    demo.permission = require_perm("router.use")
     await grant_subject("default", "router.use")
 
     @demo.handle()
@@ -165,7 +166,7 @@ async def test_typed_legacy_result_stops_chain(routed, bot, event):
     demo, router = routed
 
     @demo.handle()
-    async def handle(message: Message, *, ctx: RouteContext):
+    async def handle(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         assert message is original.message
         return RouteResult(ctx.text, "need_input", missing=("city",))
 

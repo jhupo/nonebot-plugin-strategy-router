@@ -1,18 +1,23 @@
 import json
 from pathlib import Path
+from typing import Annotated
 
-from nonebot_plugin_strategy_router import Provider, RouteDecision
+from nonebot.adapters import Message
+from nonebot.params import EventMessage
+
+from nonebot_plugin_strategy_router import Extension, RouteDecision
 
 
 async def test_replay(make, event, bot):
-    class Offline(Provider):
-        async def decide(self, *, state, options):
+    class Offline(Extension):
+        async def select(self, request):
+            state, options = request.state, request.candidates
             for k, v in options.items():
                 if v.description in state.text:
                     return RouteDecision.matched(k)
             return RouteDecision.no_match()
 
-    async def answer(message):
+    async def answer(message: Annotated[Message, EventMessage()]):
         return "ok"
 
     routes = [
@@ -29,12 +34,12 @@ async def test_replay(make, event, bot):
 def test_multiturn_evaluation_contract():
     from evaluate import cases
 
-    from nonebot_plugin_strategy_router import RouteInput
+    from nonebot_plugin_strategy_router import RouteRequest
 
     actions = set()
     for state, options, wanted in cases():
         assert wanted in options or wanted in {"ambiguous", "no_match"}
         actions.add(wanted.split(":")[-1])
-        request = RouteInput(state=state, options=options)
-        assert RouteInput.model_validate_json(request.model_dump_json()) == request
+        request = RouteRequest(state=state, candidates=options)
+        assert RouteRequest.model_validate_json(request.model_dump_json()) == request
     assert actions == {"continue", "new", "resume", "ambiguous", "no_match"}

@@ -1,21 +1,24 @@
 """Exercise the real queue, permissions, SQL transactions and native matchers."""
 
 import asyncio
+from typing import Annotated
 
 import pytest
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
-from uniperm import grant_subject, revoke_subject
+from nonebot.params import EventMessage
+from uniperm import grant_subject, require_perm, revoke_subject
 
-from nonebot_plugin_strategy_router import Provider, RouteDecision, RouteResult
+from nonebot_plugin_strategy_router import Extension, RouteContext, RouteDecision, RouteResult
 from nonebot_plugin_strategy_router.storage.models import Task
 
 
-class Script(Provider):
+class Script(Extension):
     def __init__(self, *steps):
         self.steps = iter(steps)
         self.calls = []
 
-    async def decide(self, *, state, options):
+    async def select(self, request):
+        state, options = request.state, request.candidates
         self.calls.append((state, options))
         step = next(self.steps)
         if isinstance(step, RouteDecision):
@@ -26,18 +29,18 @@ class Script(Provider):
         raise AssertionError(f"Missing candidate: {step}")
 
 
-async def work(message):
+async def work(message: Annotated[Message, EventMessage()]):
     return RouteResult("in progress", "working", summary="private notes", resume_ref="local-ref")
 
 
-async def done(message):
+async def done(message: Annotated[Message, EventMessage()]):
     return "done"
 
 
 async def test_interrupt_follow_up_and_resume_after_restart(make, event, bot):
     seen = []
 
-    async def report(message, *, ctx):
+    async def report(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         seen.append((message, ctx))
         if not ctx.attachments:
             return RouteResult(
@@ -79,7 +82,7 @@ async def test_interrupt_follow_up_and_resume_after_restart(make, event, bot):
 
 
 async def test_file_without_caption_can_resume_unique_waiter(make, event, bot):
-    async def upload(message, *, ctx):
+    async def upload(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         return "ok" if ctx.attachments else RouteResult("file?", "need_input", missing=("file",))
 
     script = Script(("upload", "new"), ("weather", "new"))
@@ -98,11 +101,11 @@ async def test_file_without_caption_can_resume_unique_waiter(make, event, bot):
 async def test_same_skill_new_task_and_failed_switch_preserve_ownership(make, bot, event):
     seen = []
 
-    async def handle(message, *, ctx):
+    async def handle(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         seen.append(ctx.history)
         return RouteResult("ok", "working", summary=ctx.text)
 
-    async def failed(message):
+    async def failed(message: Annotated[Message, EventMessage()]):
         return RouteResult("unavailable", "failed")
 
     script = Script(("kb", "new"), ("bad", "new"), RouteDecision.no_match(), ("kb", "new"), ("kb", "resume"))
@@ -132,32 +135,34 @@ async def test_auto_resume_barriers(make, bot, event, barrier):
     a = await r.dispatch(bot, event("work"), route_id="work")
     await r.dispatch(bot, event("weather"), route_id="weather")
     if barrier in ("new", "cancel"):
-        await r.dispatch(bot, event("/route " + barrier), command=True)
+        await r.dispatch(bot, event(barrier), operation="pause" if barrier == "new" else "cancel")
     elif barrier == "expiry":
         now[0] += 1800
     elif barrier == "provider":
         r = start(strategy_router_model="another")
     elif barrier == "revision":
-        spec["revision"] = "2"
+        spec["version"] = "2"
         r = start()
     elif barrier in ("local", "none"):
         spec["context_scope"] = barrier
         r = start()
     await r.dispatch(bot, event("weather", user=102 if barrier == "scope" else 101))
-    assert not any(o.action == "resume" for o in r.provider.calls[-1][1].values())
-    assert "private notes" not in str(r.provider.calls) and a.task_id not in str(r.provider.calls)
+    assert not any(o.action == "resume" for o in r.extension.calls[-1][1].values())
+    assert "private notes" not in str(r.extension.calls) and a.task_id not in str(r.extension.calls)
 
 
 async def test_revoked_suspended_route_is_not_in_model_input(make, event, bot):
-    await grant_subject("default", "router.use")
     await grant_subject("default", "sales.read")
-    r = make(({"route_id": "sales", "permission_node": "sales.read"}, work), ("weather", done))
+    r = make(
+        ({"route_id": "sales", "permission": require_perm("sales.read")}, work),
+        ("weather", done),
+    )
     assert (await r.dispatch(bot, event("sales", user=103))).status == "working"
     assert (await r.dispatch(bot, event("weather", user=103))).status == "done"
     await revoke_subject("default", "sales.read")
     await r.dispatch(bot, event("again", user=103))
-    assert all(o.description != "sales" for o in r.provider.calls[-1][1].values())
-    assert "private notes" not in str(r.provider.calls[-1])
+    assert all(o.description != "sales" for o in r.extension.calls[-1][1].values())
+    assert "private notes" not in str(r.extension.calls[-1])
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -166,7 +171,7 @@ async def test_confirm_resume_revalidates_original_task(make, event, bot, expire
     script = Script(("work", "resume"))
     seen = []
 
-    async def handler(message):
+    async def handler(message: Annotated[Message, EventMessage()]):
         seen.append(message)
         return RouteResult("ok", "working")
 
@@ -179,12 +184,15 @@ async def test_confirm_resume_revalidates_original_task(make, event, bot, expire
     )
     first = await r.dispatch(bot, event("start"), route_id="work")
     now[0] += 1700
-    await r.dispatch(bot, event("other"), route_id="other")
+    switch = await r.dispatch(bot, event("other"), route_id="other")
+    assert switch.status == "confirm"
+    await r.dispatch(bot, event("yes"), choice=(switch.token, "confirm"))
     original = event("back to work")
-    assert (await r.dispatch(bot, original)).status == "confirm"
+    prompt = await r.dispatch(bot, original)
+    assert prompt.status == "confirm"
     if expired:
         now[0] += 101
-    result = await r.dispatch(bot, event("yes"))
+    result = await r.dispatch(bot, event("yes"), choice=(prompt.token, "confirm"))
     assert len(script.calls) == 1
     if expired:
         assert result.status == "expired" and len(seen) == 1
@@ -198,14 +206,18 @@ async def test_identical_resume_options_cannot_be_guessed(make, bot, event):
     for text in ("first", "second", "weather"):
         await r.dispatch(bot, event(text))
     assert (await r.dispatch(bot, event("resume"))).status == "ambiguous"
-    assert r.metrics.counts["handler", "working"] == 2
+    from sqlalchemy import select
+
+    async with r.store.tx() as db:
+        assert len((await db.scalars(select(Task).where(Task.status == "suspended"))).all()) == 2
 
 
 async def test_cancel_during_resume_classification(make, bot, event):
     started = asyncio.Event()
 
-    class Slow(Provider):
-        async def decide(self, *, state, options):
+    class Slow(Extension):
+        async def select(self, request):
+            _state, options = request.state, request.candidates
             key = next(k for k, o in options.items() if o.action == "resume")
             started.set()
             await asyncio.Event().wait()
@@ -216,14 +228,14 @@ async def test_cancel_during_resume_classification(make, bot, event):
     await r.dispatch(bot, event("weather"), route_id="weather")
     turn = asyncio.create_task(r.dispatch(bot, event("back")))
     await asyncio.wait_for(started.wait(), 4)
-    assert (await r.dispatch(bot, event("/route cancel"), command=True)).status == "cancelled"
+    assert (await r.dispatch(bot, event("cancel"), operation="cancel")).status == "cancelled"
     assert (await turn).status == "cancelled"
     async with r.store.tx() as db:
         assert (await db.get(Task, first.task_id)).status == "suspended"
 
 
 async def test_history_opt_in_is_bounded_and_never_retroactive(make, bot, event):
-    async def answer(message, *, ctx):
+    async def answer(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         assert all("share_with" not in row for row in ctx.history)
         return "r" * 800
 
@@ -233,21 +245,21 @@ async def test_history_opt_in_is_bounded_and_never_retroactive(make, bot, event)
     r = make(("skill", answer), strategy_router_history_turns=3)
     for i in range(5):
         assert (await r.dispatch(bot, event(str(i) + "x" * 600))).task_id == a.task_id
-    assert not r.provider.calls[0][0].history
-    turns = r.provider.calls[-1][0].history
+    assert not r.extension.calls[0][0].history
+    turns = r.extension.calls[-1][0].history
     assert [t.text[0] for t in turns] == ["1", "2", "3"]
     assert all(len(t.text) == len(t.reply) == 384 for t in turns)
-    assert "local private input" not in str(r.provider.calls)
+    assert "local private input" not in str(r.extension.calls)
     await r.aclose()
     for config in ({}, {"strategy_router_history_turns": 3, "strategy_router_model": "other"}):
         r = make(("skill", answer), **config)
         await r.dispatch(bot, event("again"))
-        assert not r.provider.calls[0][0].history
+        assert not r.extension.calls[0][0].history
         await r.aclose()
 
 
 async def test_context_none_hides_summary_and_history(make, bot, event):
-    async def restricted(message, *, ctx):
+    async def restricted(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         assert not ctx.history
         return RouteResult("private reply", "working", summary="private summary", question="secret")
 
@@ -258,23 +270,24 @@ async def test_context_none_hides_summary_and_history(make, bot, event):
     first = await r.dispatch(bot, event("start"))
     second = await r.dispatch(bot, event("more"))
     assert first.task_id == second.task_id
-    state = r.provider.calls[-1][0]
+    state = r.extension.calls[-1][0]
     assert not state.history and not state.summary and not state.question
 
 
 async def test_three_way_ambiguity_selects_original_event(make, bot, event):
     seen = []
 
-    async def answer(message):
+    async def answer(message: Annotated[Message, EventMessage()]):
         seen.append(message)
         return "ok"
 
-    script = Script(("a", "new"), RouteDecision.ambiguous())
+    script = Script(("a", "new"), RouteDecision.ambiguous(["c1", "c2", "c3"]))
     r = make(("a", answer), ("b", answer), provider=script)
     first = await r.dispatch(bot, event("start"))
     original = event("which?")
-    assert (await r.dispatch(bot, original)).status == "ambiguous"
-    result = await r.dispatch(bot, event("3"))
+    prompt = await r.dispatch(bot, original)
+    assert prompt.status == "ambiguous"
+    result = await r.dispatch(bot, event("3"), choice=(prompt.token, 3))
     assert result.route_id == "b" and result.task_id != first.task_id
     assert len(script.calls) == 2 and seen[-1] is original.message
 
@@ -282,7 +295,7 @@ async def test_three_way_ambiguity_selects_original_event(make, bot, event):
 async def test_resume_before_attachment_rebinds_without_running_handler(make, bot, event):
     seen = []
 
-    async def upload(message, *, ctx):
+    async def upload(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         seen.append(ctx)
         return "processed" if ctx.attachments else RouteResult("file?", "need_input", missing=("file",))
 
@@ -301,10 +314,39 @@ async def test_resume_before_attachment_rebinds_without_running_handler(make, bo
 
 
 async def test_sticky_text_question_remains_local(make, bot, event):
-    async def form(message, *, ctx):
+    async def form(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         return "ok" if ctx.missing else RouteResult("city?", "need_input", missing=("city",))
 
     r = make(({"route_id": "form", "affinity": "sticky"}, form), ("other", done))
     a = await r.dispatch(bot, event("form"))
     b = await r.dispatch(bot, event("other"))
-    assert b.task_id == a.task_id and len(r.provider.calls) == 1
+    assert b.task_id == a.task_id and len(r.extension.calls) == 1
+
+
+async def test_file_competing_with_suspended_waiter_needs_choice(make, event, bot):
+    seen = []
+
+    async def upload(ctx: RouteContext):
+        if not ctx.attachments:
+            return RouteResult("file?", "need_input", missing=("file",))
+        seen.append(ctx.task_id)
+        return "ok"
+
+    router = make(({"route_id": "upload", "accepts": ["text", "file"]}, upload))
+    old = await router.dispatch(bot, event("old"), route_id="upload")
+    current = await router.dispatch(bot, event("new"), route_id="upload")
+    assert old.task_id != current.task_id
+    prompt = await router.dispatch(bot, event(Message([MessageSegment("file", {})])))
+    assert prompt.status == "ambiguous" and not seen
+    result = await router.dispatch(bot, event("2"), choice=(prompt.token, 2))
+    assert result.status == "done" and seen == [old.task_id] and not router.extension.calls
+
+
+async def test_local_out_of_scope_never_leaves_the_host(make, event, bot):
+    async def local(ctx: RouteContext):
+        return RouteResult("ok", "out_of_scope" if ctx.history else "working")
+
+    router = make(({"route_id": "local", "context_scope": "local"}, local), ("other", done))
+    assert (await router.dispatch(bot, event(), route_id="local")).status == "working"
+    assert (await router.dispatch(bot, event("other private request"))).status == "no_match"
+    assert not router.extension.calls

@@ -4,17 +4,14 @@
     "plugin": {
       "name": "策略路由",
       "description": "按权限选路、保持任务归属并向业务交付原生事件",
-      "usage": "直接发送需求。发送 {command} 查看任务管理命令。"
+      "usage": "直接发送需求，或由宿主调用路由接口。"
     },
     "permission": {
-      "use": "使用策略路由",
-      "manage": "管理策略路由",
       "expired": "权限已失效。"
     },
     "prompt": {
       "busy": "待确认请求过多，请稍后重试。",
       "unavailable": "原消息无法还原，请重新发送。",
-      "forget_command": "确认删除当前会话的任务、历史和待发内容？请发送 {command} forget yes 或 {command} forget no。",
       "forget": "确认删除当前会话中的任务、历史和待发内容？请直接回复“确认”或“否”。",
       "expired": "待确认请求已失效，请重新发送原需求。",
       "early": "请在收到确认提示后重新回复。",
@@ -37,10 +34,10 @@
     },
     "task": {
       "none": "当前没有可见任务。",
-      "not_found": "请指定唯一的任务 ID，可用 {command} tasks 查看。",
+      "not_found": "未找到唯一可恢复任务。",
       "completed": "该一次性任务已完成。",
       "resumed": "已恢复 {route}，请继续。",
-      "suspended": "任务已暂停，请用 {command} resume 任务ID 恢复。",
+      "suspended": "已暂停，请发送新的需求。",
       "forgotten": "已清除当前会话的任务和历史。",
       "idle": "当前没有可取消的任务。",
       "cancelled": "已取消当前请求。"
@@ -53,10 +50,6 @@
       "unsupported": "没有可处理该附件的业务。",
       "clarify": "请说明这些附件的用途。",
       "same_message": "请将文件和说明放在同一条消息里重发。"
-    },
-    "command": {
-      "new": "下一条普通消息将作为新需求处理。",
-      "empty": "请输入需求，或使用 {command} tasks 查看任务。"
     },
     "error": {
       "storage": "存储暂时不可用，无法确认结果。",
@@ -82,15 +75,22 @@
     "words": {
       "yes": "是|好的|确认|确定|好",
       "no": "否|不|取消|不用",
-      "continue": "继续|接着|继续吧"
+      "continue": "继续|接着|继续吧",
+      "status": "查看当前任务",
+      "tasks": "查看任务列表",
+      "pause": "开始新任务",
+      "resume": "继续上次任务",
+      "cancel": "取消当前任务",
+      "forget": "清除会话历史"
     },
     "help": {
-      "status": "查看当前任务状态",
-      "tasks": "列出本会话的任务",
-      "new": "暂停当前任务，下一条消息重新选路",
-      "resume": "按任务 ID 恢复任务",
-      "cancel": "取消当前任务和排队中的消息",
-      "forget": "确认后清除本会话的任务和历史"
+      "page": "第 {page}/{total} 页",
+      "missing": "没有可显示的路由。"
+    },
+    "manage": {
+      "saved": "已保存路由配置。",
+      "invalid": "路由命令无效或已过期，请检查分组、模式和业务。",
+      "confirm": "请确认路由变更：{change}。请在 120 秒内使用宿主命令前缀执行 router confirm {token}。"
     }
   }
 }

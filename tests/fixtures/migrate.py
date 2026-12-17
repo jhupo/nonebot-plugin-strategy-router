@@ -16,7 +16,7 @@ nonebot.get_driver().register_adapter(Adapter)
 router = nonebot.require("nonebot_plugin_strategy_router")
 import sys
 
-assert not any(name.endswith((".providers.openai", ".providers.jev")) for name in sys.modules)
+assert not any(name.endswith((".builtins.extensions.openai", ".builtins.extensions.jev")) for name in sys.modules)
 assert asyncio.run(router.dispatch(None, None)).status == "disabled"
 assert not nonebot.get_plugin(router.__name__).matcher
 assert f"{router.__name__}.commands.control" not in sys.modules

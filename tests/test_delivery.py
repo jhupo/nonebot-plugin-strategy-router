@@ -1,14 +1,17 @@
+from typing import Annotated
 from unittest.mock import AsyncMock
 
 import pytest
+from nonebot.adapters import Message
+from nonebot.params import EventMessage
 from sqlalchemy import select
 
-from nonebot_plugin_strategy_router import TurnResult
-from nonebot_plugin_strategy_router.events import persistence as codec
-from nonebot_plugin_strategy_router.events.messages import capture
-from nonebot_plugin_strategy_router.events.permission import Access
-from nonebot_plugin_strategy_router.services.delivery import NotDelivered
-from nonebot_plugin_strategy_router.services.recovery import recover
+from nonebot_plugin_strategy_router import DispatchResult, RouteContext
+from nonebot_plugin_strategy_router.router.binding import Access
+from nonebot_plugin_strategy_router.router.context import capture
+from nonebot_plugin_strategy_router.runtime.delivery import NotDelivered
+from nonebot_plugin_strategy_router.runtime.recovery import recover
+from nonebot_plugin_strategy_router.storage import event as codec
 from nonebot_plugin_strategy_router.storage import outbox, queue, recovery
 from nonebot_plugin_strategy_router.storage.models import Outbox, Turn
 
@@ -16,7 +19,7 @@ from nonebot_plugin_strategy_router.storage.models import Outbox, Turn
 async def test_receipt_unknown(make, event, bot):
     calls = []
 
-    async def handle(msg):
+    async def handle(msg: Annotated[Message, EventMessage()]):
         calls.append(msg)
         return "ok"
 
@@ -35,25 +38,25 @@ async def test_receipt_unknown(make, event, bot):
 
 
 async def test_known_unsent(make, event, bot):
-    async def handle(msg):
+    async def handle(msg: Annotated[Message, EventMessage()]):
         return "ok"
 
     r = make(("r", handle))
     bot.send = AsyncMock(side_effect=[NotDelivered(), {"message_id": 1}])
     await r.dispatch(bot, event(), send=True)
-    assert bot.send.await_count == 2 and len(r.provider.calls) == 1
+    assert bot.send.await_count == 2 and len(r.extension.calls) == 1
 
 
 async def _pending(r, bot, e, route=None):
-    access = Access(bot, e, "default")
+    access = Access(bot, e, r.store)
     assert await access.authenticate()
     turn = await queue.admit(r.store, access.identity)
     claim = await queue.claim(r.store, turn)
     await r.store.commit(
         claim,
-        TurnResult("done", "done", route),
+        DispatchResult("done", "done", route),
         deliver=True,
-        target=codec.encode(bot, e, capture(e), True),
+        target=codec.encode(bot, e, capture(e, bot=bot), True),
     )
     await queue.finish(r.store, turn, claim)
     return turn.id
@@ -66,14 +69,14 @@ async def test_recover_after_commit(make, event, bot, monkeypatch):
     monkeypatch.setattr(codec, "get_bots", lambda: {"42": bot})
     await recover(r)
     await recover(r)
-    assert bot.send.await_count == 1 and not r.provider.calls
+    assert bot.send.await_count == 1 and not r.extension.calls
 
 
 async def test_recover_lease(make, event, bot, monkeypatch):
     now = [1000.0]
     seen = []
 
-    async def handle(message):
+    async def handle(message: Annotated[Message, EventMessage()]):
         seen.append(message)
         return "done"
 
@@ -81,9 +84,9 @@ async def test_recover_lease(make, event, bot, monkeypatch):
     monkeypatch.setattr(codec, "get_bots", lambda: {"42": bot})
     for executing in (False, True):
         e = event("demo")
-        access = Access(bot, e, "default")
+        access = Access(bot, e, r.store)
         assert await access.authenticate()
-        turn = await queue.admit(r.store, access.identity, payload=codec.encode(bot, e, capture(e), True))
+        turn = await queue.admit(r.store, access.identity, payload=codec.encode(bot, e, capture(e, bot=bot), True))
         claim = await queue.claim(r.store, turn)
         if executing:
             await r.store.verify(claim, route="demo")
@@ -97,7 +100,7 @@ async def test_recover_lease(make, event, bot, monkeypatch):
 async def test_gateway_change_expires_interrupted_turn(make, bot, event, monkeypatch):
     now = [1000.0]
 
-    async def handler(msg):
+    async def handler(msg: Annotated[Message, EventMessage()]):
         raise AssertionError
 
     def build(host):
@@ -105,7 +108,7 @@ async def test_gateway_change_expires_interrupted_turn(make, bot, event, monkeyp
             ("demo", handler),
             clock=lambda: now[0],
             strategy_router_persist_events=True,
-            strategy_router_provider="~openai",
+            strategy_router_extension="@openai",
             strategy_router_model="example",
             strategy_router_key="test-only",
             strategy_router_baseurl=f"https://{host}.example/v1",
@@ -113,29 +116,29 @@ async def test_gateway_change_expires_interrupted_turn(make, bot, event, monkeyp
 
     a, b = build("a"), build("b")
     e = event()
-    access = Access(bot, e, "default")
+    access = Access(bot, e, a.store)
     assert await access.authenticate()
-    turn = await queue.admit(a.store, access.identity, payload=codec.encode(bot, e, capture(e), True))
+    turn = await queue.admit(a.store, access.identity, payload=codec.encode(bot, e, capture(e, bot=bot), True))
     await queue.claim(a.store, turn)
     now[0] += 35
     monkeypatch.setattr(codec, "get_bots", lambda: {"42": bot})
     await recover(b)
     async with b.store.tx() as db:
         assert (await db.get(Turn, turn.id)).status == "expired"
-    assert not b.provider.calls and not bot.send.await_count
+    assert not b.extension.calls and not bot.send.await_count
 
 
 async def test_gateway_change_rejects_pending_file(make, bot, event):
     from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
-    async def handler(msg, *, ctx):
+    async def handler(msg: Annotated[Message, EventMessage()], *, ctx: RouteContext):
         raise AssertionError
 
     def build(host):
         return make(
             ({"route_id": "demo", "accepts": ["file", "text"]}, handler),
             strategy_router_persist_events=True,
-            strategy_router_provider="~openai",
+            strategy_router_extension="@openai",
             strategy_router_model="example",
             strategy_router_key="test-only",
             strategy_router_baseurl=f"https://{host}.example/v1",
@@ -145,7 +148,7 @@ async def test_gateway_change_rejects_pending_file(make, bot, event):
     upload = event(Message([MessageSegment("file", {"name": "sample"})]))
     assert (await a.dispatch(bot, upload, send=True)).status == "clarify"
     assert (await b.dispatch(bot, event("summarize"))).status == "expired"
-    assert not b.provider.calls
+    assert not b.extension.calls
 
 
 async def test_disconnected_reply_expires_and_unblocks_successor(make, event, bot, monkeypatch):
@@ -169,7 +172,7 @@ async def test_disconnected_reply_expires_and_unblocks_successor(make, event, bo
 
 @pytest.mark.parametrize("reason", ["missing", "revoked", "identity"])
 async def test_unsafe_reply_is_retired(make, event, bot, monkeypatch, reason):
-    async def handler(message):
+    async def handler(message: Annotated[Message, EventMessage()]):
         return "ok"
 
     r = make(("demo", handler), strategy_router_persist_events=True)

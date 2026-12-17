@@ -42,6 +42,8 @@ class Turn(Model):
     created: Mapped[float] = mapped_column(Float(53), index=True)
     task_id: Mapped[str | None] = mapped_column(String(32))
     route: Mapped[str | None] = mapped_column(String(96))
+    actor: Mapped[str | None] = mapped_column(String(64))
+    policy: Mapped[str | None] = mapped_column(String(64))
     provider: Mapped[str | None] = mapped_column(String(256))
     payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
@@ -67,3 +69,23 @@ class Outbox(Model):
     text: Mapped[str | None] = mapped_column(Text)
     target: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     receipt: Mapped[str | None] = mapped_column(String(128))
+
+
+class RouteGroup(Model):
+    __tablename__ = "router_group"
+    namespace: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    routes: Mapped[list[str]] = mapped_column(JSON)
+    mode: Mapped[str] = mapped_column(String(8))
+    revision: Mapped[str] = mapped_column(String(32))
+
+
+class RouteBinding(Model):
+    __tablename__ = "router_binding"
+    namespace: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(64), primary_key=True)
+    groups: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    conversation: Mapped[str] = mapped_column(String(12))
+    trigger: Mapped[str] = mapped_column(String(8))
+    generation: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[str] = mapped_column(String(32))

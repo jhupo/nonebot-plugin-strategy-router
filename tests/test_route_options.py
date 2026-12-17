@@ -2,7 +2,7 @@ from typing import Annotated
 from unittest.mock import AsyncMock
 
 import pytest
-from fakes import RulesProvider
+from fakes import RulesExtension
 from nonebot import logger
 from nonebot.adapters import Event, Message
 from nonebot.matcher import matchers
@@ -38,7 +38,6 @@ async def test_native_rule_state_permission_and_payload(router, bot, event):
     item = on_route(
         "native",
         "native",
-        permission_node="router.use",
         handlers=[first],
         state={"default": "first"},
         rule=rule,
@@ -63,9 +62,10 @@ async def test_native_rule_state_permission_and_payload(router, bot, event):
     assert (await router.dispatch(bot, event("denied"))).status == "no_match"
     assert (await router.dispatch(bot, event("denied"), route_id="native")).status == "denied"
     assert not calls
-    assert (await router.dispatch(bot, event("skip"))).status == "no_match"
+    follow = event("skip")
+    assert (await router.dispatch(bot, follow)).status == "no_match"
     assert calls == ["open", "rule", "close"]
-    assert not router.provider.calls
+    assert not router.extension.calls
     calls.clear()
     original = event("  native\n ")
     initial = {"tag": tag}
@@ -75,26 +75,30 @@ async def test_native_rule_state_permission_and_payload(router, bot, event):
     assert result.message is original.message and result.status == "done"
     assert initial == {"tag": tag}
     assert calls == ["open", "rule", "first", "handler", "close"]
-    assert len(router.provider.calls) == 1
+    assert len(router.extension.calls) == 1
     assert item.module_name == __name__
 
 
 async def test_command_bridge(router, bot, event, monkeypatch):
     seen = []
     monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
-    previous = set(matchers[27])
     direct = on_route(
         "inventory",
         "inventory",
-        permission_node="router.use",
-        cmd=("stock", "read"),
-        aliases={"lookup"},
-        force_whitespace=True,
         state={"label": "ok"},
-        priority=27,
-        block=True,
     )
-    (command,) = set(matchers[27]) - previous
+    from nonebot import on_command
+    from nonebot.permission import SUPERUSER
+
+    from nonebot_plugin_strategy_router import dispatch
+
+    command = on_command(
+        ("stock", "read"), permission=SUPERUSER, aliases={"lookup"}, force_whitespace=True, priority=27, block=True
+    )
+
+    @command.handle()
+    async def forward(event: Event, state: T_State):
+        await dispatch(bot, event, route_id="inventory", state=state, send=True)
 
     @direct.handle()
     async def handle(
@@ -108,7 +112,7 @@ async def test_command_bridge(router, bot, event, monkeypatch):
         await direct.finish(state["label"])
 
     router.registry.freeze()
-    monkeypatch.setattr(router.scheduler, "run", AsyncMock())
+    monkeypatch.setattr(router.scheduler, "run", AsyncMock(wraps=router.scheduler.run))
     try:
         assert command.block and command.module_name == __name__
         original = event("/stock.read red")
@@ -122,9 +126,9 @@ async def test_command_bridge(router, bot, event, monkeypatch):
         assert seen[0][1:3] == (("stock", "read"), "red")
         assert seen[1][1:3] == (("lookup",), "blue")
         assert bot.send.await_count == 2
-        assert bot.send.await_args.kwargs["message"] == "ok"
-        assert not router.provider.calls
-        router.scheduler.run.assert_not_awaited()
+        assert bot.send.await_args.args[1] == "ok"
+        assert not router.extension.calls
+        assert router.scheduler.run.await_count == 2
     finally:
         command.destroy()
 
@@ -132,7 +136,7 @@ async def test_command_bridge(router, bot, event, monkeypatch):
 async def test_uniperm_self_message_excluded(router, bot, event):
     self_event = event("self", user=42)
     assert (await router.dispatch(bot, self_event)).status == "denied"
-    assert not router.provider.calls
+    assert not router.extension.calls
     bot.send.assert_not_awaited()
 
 
@@ -144,7 +148,7 @@ async def test_observable_without_body_or_exception_text(router, bot, event):
         format="{message}",
         filter=lambda r: r["message"].startswith("strategy-router "),
     )
-    demo = on_route("demo", "Demo", permission_node="router.use")
+    demo = on_route("demo", "Demo")
 
     @demo.handle()
     async def handle(event: Event):
@@ -156,7 +160,7 @@ async def test_observable_without_body_or_exception_text(router, bot, event):
     try:
         await router.dispatch(bot, event("do-not-log-body"), send=True)
         await router.dispatch(bot, event("broken"))
-        await router.dispatch(bot, event("denied", user=999))
+        await router.dispatch(bot, event("denied", user=42))
     finally:
         logger.remove(sink)
     text = "\n".join(r["message"] for r in records)
@@ -173,7 +177,7 @@ async def test_observable_without_body_or_exception_text(router, bot, event):
 )
 def test_command_options_are_explicit(router, options):
     with pytest.raises(TypeError):
-        on_route("bad", "bad", permission_node="router.use", **options)
+        on_route("bad", "bad", **options)
     assert not router.registry.snapshot()
 
 
@@ -188,8 +192,8 @@ def test_command_options_are_explicit(router, options):
     ],
 )
 def test_reject_invalid_or_reserved_command(router, cmd, aliases):
-    with pytest.raises(ValueError):
-        on_route("invalid", "invalid", permission_node="router.use", cmd=cmd, aliases=aliases)
+    with pytest.raises(TypeError):
+        on_route("invalid", "invalid", cmd=cmd, aliases=aliases)
     assert not router.registry.snapshot()
 
 
@@ -198,7 +202,7 @@ async def test_route_dependencies_close_before_commit(router, bot, event):
         yield "result"
         raise RuntimeError("cleanup failed")
 
-    demo = on_route("demo", "demo", permission_node="router.use", affinity="sticky")
+    demo = on_route("demo", "demo", affinity="sticky")
 
     @demo.handle()
     async def handler(value: Annotated[str, Depends(broken)]):
@@ -210,7 +214,7 @@ async def test_route_dependencies_close_before_commit(router, bot, event):
     result = await router.dispatch(bot, event("start"))
     assert result.status == "failed" and result.message != "result"
     await router.dispatch(bot, event("next"))
-    assert len(router.provider.calls) == 2
+    assert len(router.extension.calls) == 2
 
 
 async def test_rule_applies_to_sticky_and_direct_calls(router, bot, event):
@@ -219,7 +223,7 @@ async def test_rule_applies_to_sticky_and_direct_calls(router, bot, event):
     async def allowed(event: Event):
         return event.get_plaintext() == "start"
 
-    item = on_route("demo", "demo", permission_node="router.use", affinity="sticky", rule=allowed)
+    item = on_route("demo", "demo", affinity="sticky", rule=allowed)
     calls = []
 
     @item.handle()
@@ -230,9 +234,10 @@ async def test_rule_applies_to_sticky_and_direct_calls(router, bot, event):
     router.registry.freeze()
     original = event("start")
     assert (await router.dispatch(bot, original)).status == "working"
-    assert (await router.dispatch(bot, event("skip"))).status == "no_match"
+    follow = event("skip")
+    assert (await router.dispatch(bot, follow)).status == "working"
     assert (await router.dispatch(bot, event("skip"), route_id="demo")).status == "no_match"
-    assert calls == [original] and len(router.provider.calls) == 1
+    assert calls == [original, follow] and len(router.extension.calls) == 1
 
 
 async def test_dispatch_command_params(router, bot, event):
@@ -241,7 +246,7 @@ async def test_dispatch_command_params(router, bot, event):
     async def rule(cmd: Annotated[tuple[str, ...] | None, Command()]):
         return cmd is None
 
-    item = on_route("native", "native", permission_node="router.use", rule=rule)
+    item = on_route("native", "native", rule=rule)
 
     @item.handle()
     async def run(arg: Annotated[Message | None, CommandArg()]):
@@ -270,20 +275,18 @@ async def test_duplicate_prefix_never_registers_twice(router, bot, event, monkey
         seen.append("first")
 
     try:
+        from nonebot import on_command
+
+        on_command(("stock", "read"), aliases={"lookup"}, priority=27, handlers=[first])
         on_route(
             "first",
             "first",
-            permission_node="router.use",
-            cmd=("stock", "read"),
-            aliases={"lookup"},
-            priority=27,
             handlers=[first],
         )
-        with pytest.raises(ValueError, match="Duplicate command prefix"):
+        with pytest.raises(TypeError, match="cmd"):
             on_route(
                 "second",
                 "second",
-                permission_node="router.use",
                 cmd=cmd,
                 aliases=aliases,
                 priority=27,
@@ -293,7 +296,7 @@ async def test_duplicate_prefix_never_registers_twice(router, bot, event, monkey
         assert len(set(matchers[27]) - before) == 1
         router.registry.freeze()
         await handle_event(bot, event("/lookup foo"))
-        assert seen == ["first"] and not router.provider.calls
+        assert seen == ["first"] and not router.extension.calls
     finally:
         for command in set(matchers[27]) - before:
             command.destroy()
@@ -313,10 +316,10 @@ async def test_failed_cleanup_never_arms_confirmation(router, bot, event, monkey
         return "ok"
 
     for key in ("a", "b"):
-        on_route(key, key, permission_node="router.use", rule=rule, handlers=[run])
+        on_route(key, key, rule=rule, handlers=[run])
     router.registry.freeze()
-    decide = AsyncMock(return_value=RouteDecision.ambiguous())
-    monkeypatch.setattr(router.provider, "decide", decide)
+    decide = AsyncMock(return_value=RouteDecision.ambiguous(["c1", "c2"]))
+    monkeypatch.setattr(router.extension, "select", decide)
     assert (await router.dispatch(bot, event("either"))).status == "failed"
     assert not router.controller.prompts.saved
     await router.dispatch(bot, event("next"))
@@ -332,9 +335,9 @@ async def test_prompt_commit_error_releases_original(router, bot, event, monkeyp
         return "ok"
 
     for key in ("a", "b"):
-        on_route(key, key, permission_node="router.use", handlers=[run])
+        on_route(key, key, handlers=[run])
     router.registry.freeze()
-    monkeypatch.setattr(router.provider, "decide", AsyncMock(return_value=RouteDecision.ambiguous()))
+    monkeypatch.setattr(router.extension, "select", AsyncMock(return_value=RouteDecision.ambiguous(["c1", "c2"])))
     monkeypatch.setattr(router.store, "commit", AsyncMock(side_effect=SQLAlchemyError()))
     assert (await router.dispatch(bot, event("either"))).status == "unavailable"
     assert not router.controller.prompts.saved
@@ -343,8 +346,8 @@ async def test_prompt_commit_error_releases_original(router, bot, event, monkeyp
 async def test_restored_confirmation_rebuilds_command_state(make, bot, event):
     from nonebot_plugin_strategy_router import RouteDecision
 
-    provider = RulesProvider()
-    provider.decide = AsyncMock(return_value=RouteDecision.ambiguous())
+    provider = RulesExtension()
+    provider.select = AsyncMock(return_value=RouteDecision.ambiguous(["c1", "c2"]))
     seen = []
 
     async def handle(event: Event, arg: Annotated[Message | None, CommandArg()]):
@@ -360,7 +363,7 @@ async def test_restored_confirmation_rebuilds_command_state(make, bot, event):
     assert result.status == "ambiguous" and result.delivery == "sent"
     await first.aclose()
     restored = start()
-    result = await restored.dispatch(bot, event("2"))
+    result = await restored.dispatch(bot, event("2"), choice=(result.token, 2))
     assert result.status == "done" and result.route_id == "b"
     assert seen == [("either", None)]
-    provider.decide.assert_awaited_once()
+    provider.select.assert_awaited_once()

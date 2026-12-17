@@ -29,7 +29,7 @@ def test_catalog_parity_and_locale_isolation():
     assert {"en-US", "zh-CN"} <= lang.locales_in("nonebot_plugin_strategy_router")
     for locale, data in (("en-US", en), ("zh-CN", zh)):
         assert i18n.Lang.strategy_router.task.none(locale) == data["task"]["none"]
-        assert "/route" in i18n.msg.plugin.usage(locale, command=i18n.command_name())
+        assert i18n.msg.plugin.usage(locale) == data["plugin"]["usage"]
     assert lang.current == before
 
 
@@ -49,16 +49,19 @@ def test_generated_language_files_match_template():
     assert {k: set(v["properties"]) for k, v in sections.items()} == {k: set(v) for k, v in catalog("en-US").items()}
 
 
-async def test_alconna_language_switch_applies_to_live_router(make, bot, event):
+async def test_alconna_language_switch_applies_to_live_router(router, bot, event):
+    from nonebot.message import handle_event
     from nonebot_plugin_alconna.i18n import lang as host_lang
 
-    router = make()
+    from nonebot_plugin_strategy_router import on_route
+
+    on_route("demo", "Demo")
     before = host_lang.current
     try:
         for locale in ("zh-CN", "en-US"):
             host_lang.select(locale)
-            result = await router.dispatch(bot, event("/route status"), command=True)
-            assert result.message == catalog(locale)["task"]["none"]
+            await handle_event(bot, event(catalog(locale)["words"]["status"]))
+            assert bot.send.await_args.kwargs["message"] == catalog(locale)["task"]["none"]
             assert i18n.t("error.storage") == catalog(locale)["error"]["storage"]
             assert host_lang.current == locale
     finally:
@@ -66,12 +69,14 @@ async def test_alconna_language_switch_applies_to_live_router(make, bot, event):
 
 
 @pytest.mark.parametrize("locale", ["en-US", "zh-CN"])
-async def test_bilingual_confirmation(make, bot, event, locale):
-    router = make()
-    assert (await router.dispatch(bot, event("/route forget"), command=True)).status == "confirm"
+async def test_bilingual_confirmation(router, bot, event, locale):
+    from nonebot.message import handle_event
+
+    assert (await router.dispatch(bot, event("forget"), operation="forget")).status == "confirm"
     yes = catalog(locale)["words"]["yes"].split("|")[0]
-    assert (await router.dispatch(bot, event(yes))).status == "forgotten"
-    assert not router.provider.calls
+    await handle_event(bot, event(yes))
+    assert bot.send.await_args.kwargs["message"] == i18n.msg.task.forgotten()
+    assert not router.extension.calls
 
 
 def test_no_inline_chinese_in_python():

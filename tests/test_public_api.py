@@ -6,24 +6,32 @@ from typing import Annotated
 import pytest
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import MessageSegment
+from nonebot.matcher import matchers
 from nonebot.params import Depends
 from nonebot.rule import TrieRule, command
 
-from nonebot_plugin_strategy_router import RouteContext, RouteDecision, RouteResult, RouteSpec, on_route
-from nonebot_plugin_strategy_router.commands import direct
+from nonebot_plugin_strategy_router import (
+    RouteContext,
+    RouteDecision,
+    RouteResult,
+    RouteSpec,
+    get_active_task,
+    on_route,
+)
 
 
 def test_public_signature_tracks_route_spec(router):
     params = signature(on_route).parameters
     assert not any(p.kind is Parameter.VAR_KEYWORD for p in params.values())
+    assert {"route_id", "version", "description", "permission", "shareable"} <= params.keys()
     assert RouteSpec.model_fields.keys() <= params.keys()
-    defaults = {k: params[k].default for k, v in RouteSpec.model_fields.items() if not v.is_required()}
-    route = on_route("demo", "Demo", permission_node="router.use")
-    assert route.spec == RouteSpec(route_id="demo", description="Demo", permission_node="router.use", **defaults)
-    assert route.type == "message" and route.command_matcher is None
-    notice = on_route("notice", "Notice", permission_node="router.use", event_types={"notice"})
+    defaults = {k: params[k].default for k, v in RouteSpec.model_fields.items() if not v.is_required() and k in params}
+    route = on_route("demo", "Demo")
+    assert route.spec == RouteSpec(route_id="demo", description="Demo", **defaults)
+    assert route.type == "message" and not hasattr(route, "command_matcher")
+    notice = on_route("notice", "Notice", event_types={"notice"})
     assert notice.type == "notice"
-    both = on_route("both", "Both", permission_node="router.use", event_types={"message", "notice"})
+    both = on_route("both", "Both", event_types={"message", "notice"})
     assert both.type == ""
 
 
@@ -32,7 +40,7 @@ def test_public_signature_tracks_route_spec(router):
 )
 def test_invalid_command_never_registers(router, options):
     with pytest.raises(TypeError):
-        on_route("stock", "Stock", permission_node="router.use", cmd="stock", **options)
+        on_route("stock", "Stock", cmd="stock", **options)
     assert not router.registry.snapshot()
 
 
@@ -40,30 +48,17 @@ def test_failed_native_registration_can_be_retried(router, monkeypatch):
     monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
     command("existing")
 
-    def fail(cmd, **kwargs):
-        command(cmd, *kwargs["aliases"])
-        raise RuntimeError("native registration failed")
-
-    def register():
-        return on_route("stock", "Stock", permission_node="router.use", cmd="stock", aliases={"lookup"})
-
-    with monkeypatch.context() as patch:
-        patch.setattr(direct, "on_command", fail)
-        with pytest.raises(RuntimeError, match="native registration failed"):
-            register()
+    with pytest.raises(TypeError):
+        on_route("stock", "Stock", cmd="stock", aliases={"lookup"})
     assert not router.registry.snapshot()
+    route = on_route("stock", "Stock")
+    assert router.registry.get("stock") is route
     assert set(TrieRule.prefix) == {"/existing"}
-    route = register()
-    try:
-        assert route.command_matcher.module_name == __name__
-        assert set(TrieRule.prefix) == {"/existing", "/lookup", "/stock"}
-    finally:
-        route.command_matcher.destroy()
 
 
 async def test_skip_is_not_a_successful_switch(router, bot, event):
-    first = on_route("first", "First", permission_node="router.use")
-    second = on_route("second", "Second", permission_node="router.use")
+    first = on_route("first", "First")
+    second = on_route("second", "Second")
 
     @first.handle()
     async def work():
@@ -77,11 +72,11 @@ async def test_skip_is_not_a_successful_switch(router, bot, event):
     before = await router.dispatch(bot, event(), route_id="first")
     skipped = await router.dispatch(bot, event(), route_id="second")
     assert skipped.status == "no_match" and skipped.task_id is None
-    assert (await router.dispatch(bot, event(), route_id="first")).task_id == before.task_id
+    assert (await get_active_task(bot, event())).task_id == before.task_id
 
 
 async def test_skipped_handler_does_not_leak_a_staged_reply(router, bot, event):
-    route = on_route("skip", "Skip", permission_node="router.use")
+    route = on_route("skip", "Skip")
 
     @route.handle()
     async def skip():
@@ -98,7 +93,7 @@ async def test_skipped_handler_does_not_leak_a_staged_reply(router, bot, event):
 
 
 async def test_nested_dependency_can_consume_a_previous_attachment(router, bot, event):
-    route = on_route("report", "Report", permission_node="router.use", accepts={"text", "file"})
+    route = on_route("report", "Report", accepts={"text", "file"})
     seen = []
 
     async def attachment(ctx: RouteContext):
@@ -121,16 +116,16 @@ async def test_nested_dependency_can_consume_a_previous_attachment(router, bot, 
 
 
 @pytest.mark.parametrize("action", ["got", "receive"])
-def test_global_waiters_rejected_at_declaration(router, action):
-    route = on_route("demo", "Demo", permission_node="router.use")
-    with pytest.raises(NotImplementedError, match="need_input"):
-        getattr(route, action)("field")
+def test_waiters_are_local_at_declaration(router, action):
+    route = on_route("demo", "Demo")
+    assert callable(getattr(route, action)("field"))
+    assert not any(route in group for group in matchers.values())
     assert not route.handlers
 
 
 @pytest.mark.parametrize("action", ["pause", "reject", "reject_arg", "reject_receive"])
-async def test_native_suspension_cannot_commit_a_reply(router, bot, event, action):
-    route = on_route("demo", "Demo", permission_node="router.use")
+async def test_native_suspension_single_reply(router, bot, event, action):
+    route = on_route("demo", "Demo")
 
     @route.handle()
     async def wait():
@@ -139,7 +134,10 @@ async def test_native_suspension_cannot_commit_a_reply(router, bot, event, actio
 
     router.registry.freeze()
     result = await router.dispatch(bot, event())
-    assert result.status == "failed" and result.task_id is None and result.message != "discard"
+    if action in ("pause", "reject"):
+        assert result.status == "failed" and result.task_id is None and result.message != "discard"
+    else:
+        assert result.status == "need_input" and result.message == "discard" and result.task_id
 
 
 async def test_failed_rule_cleanup_cannot_resume_a_waiting_task(router, bot, event, monkeypatch):
@@ -151,8 +149,8 @@ async def test_failed_rule_cleanup_cannot_resume_a_waiting_task(router, bot, eve
     async def rule(ok: Annotated[bool, Depends(resource)]):
         return ok
 
-    report = on_route("report", "Report", permission_node="router.use", accepts={"text", "file"})
-    work = on_route("work", "Work", permission_node="router.use", rule=rule)
+    report = on_route("report", "Report", accepts={"text", "file"})
+    work = on_route("work", "Work", rule=rule)
 
     @report.handle()
     async def ask():
@@ -162,21 +160,22 @@ async def test_failed_rule_cleanup_cannot_resume_a_waiting_task(router, bot, eve
     async def run():
         return RouteResult("working", "working")
 
-    async def decide(*, state, options):
+    async def select(request):
+        _state, options = request.state, request.candidates
         return RouteDecision.matched(next(k for k, v in options.items() if v.action == "resume"))
 
-    monkeypatch.setattr(router.provider, "decide", decide)
+    monkeypatch.setattr(router.extension, "select", select)
     router.registry.freeze()
     await router.dispatch(bot, event("report"), route_id="report")
     current = await router.dispatch(bot, event("work"), route_id="work")
     assert (await router.dispatch(bot, event("resume"))).status == "failed"
-    assert (await router.dispatch(bot, event("next"), route_id="work")).task_id == current.task_id
+    assert (await get_active_task(bot, event())).task_id == current.task_id
 
 
-@pytest.mark.parametrize("options", [{"state": []}, {"formats": [" "]}, {"requires": [""]}])
+@pytest.mark.parametrize("options", [{"state": []}, {"timeout": 0}, {"formats": [" "]}, {"requires": [""]}])
 def test_invalid_route_options_are_rejected_before_registration(router, options):
     with pytest.raises((TypeError, ValueError)):
-        on_route("report", "Report", permission_node="router.use", **options)
+        on_route("report", "Report", **options)
     assert not router.registry.snapshot()
 
 
@@ -187,7 +186,7 @@ def test_missing_fields_cannot_silently_split_into_characters(missing):
 
 
 async def test_cannot_wait_for_an_unsupported_attachment(router, bot, event):
-    route = on_route("report", "Report", permission_node="router.use")
+    route = on_route("report", "Report")
 
     @route.handle()
     async def ask():

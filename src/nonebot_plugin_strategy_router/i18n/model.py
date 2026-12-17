@@ -11,15 +11,12 @@ class StrategyRouterPlugin:
 
 
 class StrategyRouterPermission:
-    use: LangItem = LangItem("strategy_router", "permission.use")
-    manage: LangItem = LangItem("strategy_router", "permission.manage")
     expired: LangItem = LangItem("strategy_router", "permission.expired")
 
 
 class StrategyRouterPrompt:
     busy: LangItem = LangItem("strategy_router", "prompt.busy")
     unavailable: LangItem = LangItem("strategy_router", "prompt.unavailable")
-    forget_command: LangItem = LangItem("strategy_router", "prompt.forget_command")
     forget: LangItem = LangItem("strategy_router", "prompt.forget")
     expired: LangItem = LangItem("strategy_router", "prompt.expired")
     early: LangItem = LangItem("strategy_router", "prompt.early")
@@ -63,11 +60,6 @@ class StrategyRouterFile:
     same_message: LangItem = LangItem("strategy_router", "file.same_message")
 
 
-class StrategyRouterCommand:
-    new: LangItem = LangItem("strategy_router", "command.new")
-    empty: LangItem = LangItem("strategy_router", "command.empty")
-
-
 class StrategyRouterError:
     storage: LangItem = LangItem("strategy_router", "error.storage")
     provider: LangItem = LangItem("strategy_router", "error.provider")
@@ -96,15 +88,23 @@ class StrategyRouterWords:
     yes: LangItem = LangItem("strategy_router", "words.yes")
     no: LangItem = LangItem("strategy_router", "words.no")
     continue_: LangItem = LangItem("strategy_router", "words.continue")
+    status: LangItem = LangItem("strategy_router", "words.status")
+    tasks: LangItem = LangItem("strategy_router", "words.tasks")
+    pause: LangItem = LangItem("strategy_router", "words.pause")
+    resume: LangItem = LangItem("strategy_router", "words.resume")
+    cancel: LangItem = LangItem("strategy_router", "words.cancel")
+    forget: LangItem = LangItem("strategy_router", "words.forget")
 
 
 class StrategyRouterHelp:
-    status: LangItem = LangItem("strategy_router", "help.status")
-    tasks: LangItem = LangItem("strategy_router", "help.tasks")
-    new: LangItem = LangItem("strategy_router", "help.new")
-    resume: LangItem = LangItem("strategy_router", "help.resume")
-    cancel: LangItem = LangItem("strategy_router", "help.cancel")
-    forget: LangItem = LangItem("strategy_router", "help.forget")
+    page: LangItem = LangItem("strategy_router", "help.page")
+    missing: LangItem = LangItem("strategy_router", "help.missing")
+
+
+class StrategyRouterManage:
+    saved: LangItem = LangItem("strategy_router", "manage.saved")
+    invalid: LangItem = LangItem("strategy_router", "manage.invalid")
+    confirm: LangItem = LangItem("strategy_router", "manage.confirm")
 
 
 class StrategyRouter:
@@ -114,12 +114,12 @@ class StrategyRouter:
     route = StrategyRouterRoute
     task = StrategyRouterTask
     file = StrategyRouterFile
-    command = StrategyRouterCommand
     error = StrategyRouterError
     warning = StrategyRouterWarning
     status = StrategyRouterStatus
     words = StrategyRouterWords
     help = StrategyRouterHelp
+    manage = StrategyRouterManage
 
 
 class Lang(LangModel):

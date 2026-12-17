@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nonebot-plugin-strategy-router"
-version = "0.2.0"
+version = "0.3.0"
 description = "Capability routing and multi-turn task ownership for NoneBot2 with the OpenAI Responses API or TypeSafe Jev."
 readme = "README.md"
 license = "MIT"
@@ -21,11 +21,8 @@ dependencies = [
     "nonebot-plugin-alconna>=0.62,<1",
     "nonebot-plugin-uninfo>=0.11,<1",
     "nonebot-plugin-orm>=0.8,<1",
-    # UniPerm v0.2.0
-    "nonebot-plugin-uniperm @ git+https://github.com/jhupo/nonebot-plugin-uniperm.git@dbd0d9a0a497bdd3077b8da2c8a8d91716ea968b",
     "sqlalchemy>=2,<3",
     "pydantic>=2.12.2,<3",
-    "httpx>=0.27,<1",
     "tarina>=0.7.5,<1",
     "arclet-alconna>=1.8.40,<2",
 ]
@@ -34,9 +31,11 @@ dependencies = [
 Repository = "https://github.com/jhupo/nonebot-plugin-strategy-router"
 
 [project.optional-dependencies]
+jev = ["typesafe-sdk>=0.7.6,<0.8", "httpx2>=2,<3"]
+openai = ["openai>=2.54,<3", "httpx>=0.27,<1"]
 sqlite = ["aiosqlite>=0.20"]
 onebot = ["nonebot-adapter-onebot>=2.4,<3"]
-dev = ["nonebot-adapter-onebot>=2.4,<3", "pytest>=8.2", "pytest-asyncio>=1.0", "nonebug>=0.4", "ruff>=0.9", "black==26.5.1"]
+dev = ["nonebot-plugin-uniperm @ git+https://github.com/jhupo/nonebot-plugin-uniperm.git@dbd0d9a0a497bdd3077b8da2c8a8d91716ea968b", "typesafe-sdk>=0.7.6,<0.8", "nonebot-adapter-onebot>=2.4,<3", "pytest>=8.2", "pytest-asyncio>=1.0", "nonebug>=0.4", "ruff>=0.9", "openai>=2.54,<3"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -47,10 +46,6 @@ exclude = ["/.vscode"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/nonebot_plugin_strategy_router"]
 exclude = ["**/.gitkeep"]
-
-[tool.black]
-line-length = 120
-target-version = ["py311"]
 
 [tool.ruff]
 target-version = "py311"

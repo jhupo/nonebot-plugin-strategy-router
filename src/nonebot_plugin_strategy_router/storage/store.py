@@ -9,7 +9,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..errors import StaleTurn
-from .models import Conversation, History, Outbox, Task, Turn
+from .models import Conversation, History, Outbox, RouteBinding, RouteGroup, Task, Turn
 
 PENDING = ("queued", "running", "executing")
 
@@ -27,6 +27,9 @@ class Claim:
     forget: bool = False
     pause: bool = False
     committed: bool = False
+    interaction: object | None = None
+    access: object | None = None
+    scene_epoch: int | None = None
 
     @property
     def scope(self):
@@ -39,7 +42,7 @@ class TaskStore:
         self.provider_id = config.provider_id
         self.session = session
         self.now = clock
-        self.lease = config.strategy_router_lease_seconds
+        self.lease = 30
         self.retention = config.strategy_router_retention_days * 86400
 
     @asynccontextmanager
@@ -49,7 +52,7 @@ class TaskStore:
 
     async def check(self):
         async with self.tx() as db:
-            for cls in (Conversation, Task, Turn, History, Outbox):
+            for cls in (Conversation, Task, Turn, History, Outbox, RouteGroup, RouteBinding):
                 await db.execute(select(cls).limit(0))
 
     async def ensure(self, scope):
@@ -66,10 +69,20 @@ class TaskStore:
     async def lock(self, db, scope):
         # UPDATE also serializes writers on SQLite, where FOR UPDATE is ignored.
         await db.execute(update(Conversation).where(Conversation.scope == scope).values(serial=Conversation.serial))
-        row = await db.get(Conversation, scope)
+        # Use a locking read so repeatable-read transactions don't snapshot policy before guard_policy.
+        row = await db.get(Conversation, scope, with_for_update=True)
         if not row:
             raise StaleTurn
         return row
+
+    async def guard_policy(self, db, access):
+        # The conversation write already fences SQLite writers. On row-locking databases
+        # concurrent commits can share this lock; configuration edits take it exclusively.
+        await db.execute(
+            select(Conversation.scope).where(Conversation.scope == access.source.namespace).with_for_update(read=True)
+        )
+        if not await access.recheck(db):
+            raise StaleTurn
 
     async def valid_epoch(self, turn):
         async with self.tx() as db:
@@ -94,9 +107,17 @@ class TaskStore:
             if route:
                 await db.execute(update(Turn).where(Turn.id == claim.turn.id).values(status="executing", route=route))
 
+    async def clear_scene(self, db, key):
+        counter = await self.lock(db, key)
+        counter.epoch += 1
+        await db.execute(delete(History).where(History.scope == key))
+
     async def commit(self, claim, result, *, deliver=False, target=None):
         async with self.tx() as db:
             c = await self.guard(db, claim)
+            access = claim.access
+            if access:
+                await self.guard_policy(db, access)
             scope = c.scope
             t = await db.get(Turn, claim.turn.id)
             if claim.committed or not t or t.status not in ("running", "executing"):
@@ -107,6 +128,8 @@ class TaskStore:
             c.pending = claim.pending
             if claim.forget:
                 c.active = c.pending = None
+                if access and access.policy.shared:
+                    await self.clear_scene(db, access.policy.history)
                 for cls in (Task, History, Outbox):
                     await db.execute(delete(cls).where(cls.scope == scope))
                 await db.execute(
@@ -136,6 +159,25 @@ class TaskStore:
                                 content=claim.history,
                             )
                         )
+                        if claim.scene_epoch is not None:
+                            counter = await self.lock(db, access.policy.history)
+                            if counter.epoch != claim.scene_epoch:
+                                raise StaleTurn
+                            counter.serial += 1
+                            db.add(
+                                History(
+                                    scope=counter.scope,
+                                    task_id=counter.scope[:32],
+                                    seq=counter.serial,
+                                    created=self.now(),
+                                    content={
+                                        "route": claim.task.route,
+                                        "actor": t.actor,
+                                        "text": claim.history["text"],
+                                        "reply": claim.history["reply"],
+                                    },
+                                )
+                            )
             t.task_id = result.task_id
             t.route = result.route_id
             t.status = result.status

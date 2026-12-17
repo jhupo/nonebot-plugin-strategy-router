@@ -3,10 +3,10 @@ import asyncio
 from nonebot import logger
 
 from .config import plugin_config
+from .extension import load_extension
 from .matcher import registry
-from .providers.loader import load_provider
 from .router import Router
-from .services.recovery import maintain
+from .runtime.recovery import maintain
 from .storage import TaskStore
 
 runtime: Router | None = None
@@ -17,19 +17,19 @@ async def startup() -> None:
     registry.freeze()
     store = TaskStore(plugin_config)
     await store.check()
-    provider = load_provider(plugin_config)
+    extension = load_extension(plugin_config.strategy_router_extension)
     try:
-        await provider.startup()
-        runtime = Router(registry, provider, store)
+        await extension.on_startup()
+        runtime = Router(registry, extension, store)
         runtime.recovery = asyncio.create_task(maintain(runtime))
         logger.info(
             "strategy-router ready entry={} provider={} routes={}",
-            plugin_config.strategy_router_entry,
-            type(provider).__name__,
+            plugin_config.strategy_router_builtin_plugins,
+            type(extension).__name__,
             len(registry.snapshot()),
         )
     except BaseException:
-        await provider.aclose()
+        await extension.on_shutdown()
         raise
 
 

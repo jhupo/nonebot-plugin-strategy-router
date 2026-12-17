@@ -25,7 +25,11 @@ async def cancel(db, c, now) -> bool:
     c.expires = 0
     c.pending = None
     if c.active:
-        await db.execute(update(Task).where(Task.id == c.active, Task.scope == scope).values(status="cancelled"))
+        await db.execute(
+            update(Task)
+            .where(Task.id == c.active, Task.scope == scope, Task.status != "completed")
+            .values(status="cancelled")
+        )
     c.active = None
     await db.execute(
         update(Turn)
@@ -40,29 +44,50 @@ async def cancel(db, c, now) -> bool:
     return busy
 
 
-async def admit(store, identity, command="", payload=None):
+async def admit(store, identity, *, cancel_current=False, payload=None, access=None):
     scope = identity.scope
     await store.ensure(scope)
     async with store.tx() as db:
         c = await store.lock(db, scope)
+        if cancel_current and access:
+            try:
+                await store.guard_policy(db, access)
+            except StaleTurn:
+                raise Rejected("denied", "permission.expired") from None
         if await db.get(Turn, identity.event_key):
             raise Rejected("duplicate", "")
-        if not command:
+        if cancel_current and identity.shared and not identity.admin:
+            task = await db.get(Task, c.active) if c.active else None
+            owner = (c.pending or {}).get("actor")
+            if task and task.status != "completed":
+                owner = task.details.get("owner")
+            if not owner:
+                owner = await db.scalar(
+                    select(Turn.actor).where(Turn.scope == scope, Turn.status.in_(PENDING)).order_by(Turn.seq).limit(1)
+                )
+            if not owner and task:
+                owner = task.details.get("owner")
+            if owner != identity.actor:
+                raise Rejected("denied", "route.denied")
+        if not cancel_current:
             count = await db.scalar(
                 select(func.count()).select_from(Turn).where(Turn.scope == scope, Turn.status.in_(PENDING))
             )
             if count >= 1 + store.config.strategy_router_session_queue_size:
                 raise Rejected("busy", "error.queue_full")
         c.serial += 1
-        if command == "cancel" and not await cancel(db, c, store.now()):
-            command = "idle"
+        status = "queued"
+        if cancel_current:
+            status = "cancelled" if await cancel(db, c, store.now()) else "idle"
         row = Turn(
             scope=scope,
             seq=c.serial,
             epoch=c.epoch,
             id=identity.event_key,
+            actor=identity.actor,
+            policy=identity.policy,
             created=store.now(),
-            status=command or "queued",
+            status=status,
             payload=payload,
             provider=store.provider_id,
         )

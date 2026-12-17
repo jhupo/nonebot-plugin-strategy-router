@@ -1,5 +1,7 @@
 # NoneBot2 策略路由插件设计方案
 
+> 下一版提案：[RFC 003 · 扩展架构、完整目标文件树与实施方案](design-v0.3.md)。下文仍描述 v0.2.0。
+
 `nonebot-plugin-strategy-router` · RFC 002 · 2026-12-15 · v0.2.0
 
 本文记录当前架构、已实现的接口和验收目标。第 10 节列出实际文件，第 11 节区分本地验证与上线前验证。安装和运行见仓库 `README.md`，业务示例见 `docs/integration.md`，迁移与恢复见 `docs/operations.md`。

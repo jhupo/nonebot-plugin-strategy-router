@@ -4,7 +4,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import aliased
 
 from ..errors import StaleTurn
-from .models import Conversation, Outbox
+from .models import Conversation, Outbox, Task
 
 
 def has_earlier_reply(scope, seq):
@@ -63,6 +63,10 @@ async def receipt(store, turn_id, status, receipt=None):
                 item = await db.get(Outbox, turn_id)
                 if not item or item.status != "sending":
                     return
+                if c.epoch == item.epoch and c.active:
+                    task = await db.get(Task, c.active)
+                    if task and task.details.get("prompt") == turn_id:
+                        task.details = {**task.details, "ready_at": store.now()}
                 if c.pending and c.pending.get("prompt") == turn_id:
                     c.pending = {**c.pending, "ready": True, "created": store.now()}
         if status in ("sent", "cancelled", "unknown"):
@@ -96,3 +100,8 @@ async def check_sending(store, turn_id):
         c = await db.get(Conversation, item.scope)
         if c.epoch != item.epoch:
             raise StaleTurn
+
+
+async def prompt_status(store, turn_id):
+    async with store.tx() as db:
+        return await db.scalar(select(Outbox.status).where(Outbox.turn_id == turn_id))

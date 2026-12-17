@@ -7,8 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nonebot_plugin_strategy_router import Config, ProviderError, RouteOption, RouteState
-from nonebot_plugin_strategy_router.providers.loader import load_provider
+from nonebot_plugin_strategy_router import Config, ExtensionError, RouteCandidate, RouteState
 
 SKILLS = {"weather": "Provide weather forecasts.", "sales": "Analyze sales results and reports."}
 
@@ -27,7 +26,7 @@ def cases():
                     expected=("file",),
                     waiting_input=True,
                 )
-            options[label] = RouteOption(description=SKILLS[skill], action=action, **notes)
+            options[label] = RouteCandidate(group=skill, description=SKILLS[skill], action=action, **notes)
         for text, wanted, *attachments in group["cases"]:
             state = RouteState(text=text, attachments=attachments[0] if attachments else (), **group["state"])
             yield state, options, wanted
@@ -43,24 +42,30 @@ async def test_live_routing():
         if f"ROUTER_EVAL_{key.upper()}" in os.environ
     }
     config = Config(
-        strategy_router_provider=backend,
+        strategy_router_extension="@" + backend,
         strategy_router_key=os.environ["ROUTER_EVAL_KEY"],
         **settings,
     )
-    provider = load_provider(config)
+    from nonebot_plugin_strategy_router import RouteRequest
+    from nonebot_plugin_strategy_router.builtins.extensions.jev import JevExtension
+    from nonebot_plugin_strategy_router.builtins.extensions.openai import OpenAIExtension
+
+    provider = (OpenAIExtension if backend == "openai" else JevExtension)(config)
     expected, correct, outcomes = Counter(), Counter(), Counter()
     changes = 0
     try:
-        await provider.startup()
+        await provider.on_startup()
         for index, (state, options, wanted) in enumerate(cases(), 1):
             predictions = []
             for order in (list(options), list(reversed(options))):
                 labels = {f"c{i}": name for i, name in enumerate(order, 1)}
                 try:
-                    decision = await provider.decide(state=state, options={k: options[v] for k, v in labels.items()})
+                    decision = await provider.select(
+                        RouteRequest(state=state, candidates={k: options[v] for k, v in labels.items()})
+                    )
                     actual = labels[decision.key] if decision.key else decision.status
-                except ProviderError:
-                    actual = "provider_error"
+                except ExtensionError:
+                    actual = "extension_error"
                 predictions.append(actual)
                 group = wanted.split(":")[-1]
                 expected[group] += 1
@@ -71,7 +76,7 @@ async def test_live_routing():
                     print(f"case={index} expected={wanted} actual={actual}")
             changes += predictions[0] != predictions[1]
     finally:
-        await provider.aclose()
+        await provider.on_shutdown()
     print(
         json.dumps(
             {
@@ -85,4 +90,4 @@ async def test_live_routing():
             }
         )
     )
-    assert expected and not outcomes["provider_error"]
+    assert expected and not outcomes["extension_error"]

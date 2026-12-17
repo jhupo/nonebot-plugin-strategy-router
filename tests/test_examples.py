@@ -8,8 +8,8 @@ from nonebot.message import handle_event
 from nonebot.rule import TrieRule
 
 from nonebot_plugin_strategy_router import Config, lifecycle, matcher
+from nonebot_plugin_strategy_router.extension import load_extension
 from nonebot_plugin_strategy_router.matcher import RouteRegistry
-from nonebot_plugin_strategy_router.providers.loader import load_provider
 from nonebot_plugin_strategy_router.router import Router
 from nonebot_plugin_strategy_router.storage import TaskStore
 
@@ -20,9 +20,11 @@ async def test_offline_examples(bot, event, monkeypatch):
     monkeypatch.setattr(TrieRule, "prefix", type(TrieRule.prefix)())
     registry = RouteRegistry()
     monkeypatch.setattr(matcher, "registry", registry)
-    config = Config(strategy_router_enabled=True, strategy_router_provider="local_rules")
-    provider = load_provider(config)
-    provider.decide = AsyncMock(wraps=provider.decide)
+    config = Config(
+        strategy_router_enabled=True, strategy_router_default_groups=("suite",), strategy_router_extension="local_rules"
+    )
+    provider = load_extension(config.strategy_router_extension)
+    provider.select = AsyncMock(wraps=provider.select)
     runtime = Router(registry, provider, TaskStore(config))
     monkeypatch.setattr(lifecycle, "runtime", runtime)
     previous = set(matchers[1])
@@ -42,7 +44,7 @@ async def test_offline_examples(bot, event, monkeypatch):
         await handle_event(bot, event("end"))
         assert bot.send.await_args.args[1] == "Report complete."
         assert bot.send.await_count == 5
-        assert provider.decide.await_count == 2
+        assert provider.select.await_count == 2
     finally:
         for command in set(matchers[1]) - previous:
             command.destroy()

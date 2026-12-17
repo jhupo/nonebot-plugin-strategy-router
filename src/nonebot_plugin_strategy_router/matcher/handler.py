@@ -1,44 +1,26 @@
 """Route-local NoneBot matchers, never registered as global event listeners."""
 
-from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from typing import NoReturn
 
-from nonebot.adapters import Message, MessageSegment, MessageTemplate
+from nonebot.adapters import MessageSegment, MessageTemplate
 from nonebot.dependencies import Dependent, Param
-from nonebot.exception import FinishedException, SkippedException
+from nonebot.exception import FinishedException, PausedException, RejectedException, SkippedException
 from nonebot.matcher import Matcher, current_handler, current_matcher
 from nonebot.params import DependParam
-from nonebot.utils import generic_check_issubclass, is_coroutine_callable
+from nonebot.utils import is_coroutine_callable
 
 from ..types import RouteContext, RouteSpec
-
-Handler = Callable[..., Awaitable[object]]
 
 
 # NoneBot extends Pydantic's statically final FieldInfo through its Param extension point.
 class _ContextParam(Param):  # type: ignore[misc]
     @classmethod
     def _check_param(cls, param, allow_types):
-        if param.annotation is RouteContext or (param.annotation is param.empty and param.name == "ctx"):
+        if param.annotation is RouteContext:
             return cls()
 
     async def _solve(self, matcher, **kwargs):
         return matcher.context
-
-
-class _PayloadParam(Param):  # type: ignore[misc]
-    """Compatibility for the original positional message/notice argument."""
-
-    @classmethod
-    def _check_param(cls, param, allow_types):
-        if generic_check_issubclass(param.annotation, Message) or (
-            param.annotation is param.empty and param.kind == param.POSITIONAL_OR_KEYWORD
-        ):
-            return cls()
-
-    async def _solve(self, event, **kwargs):
-        return event.get_message() if event.get_type() == "message" else event
 
 
 def _uses_context(dependent: Dependent) -> bool:
@@ -69,12 +51,14 @@ class _RouteHandler(Dependent):
 class RouteMatcher(Matcher):
     """A task-local handler chain. It never owns a global conversation listener."""
 
-    command_matcher: type[Matcher] | None = None
     spec: RouteSpec
     context: RouteContext
     with_context = False
     frozen = False
-    HANDLER_PARAM_TYPES = (*Matcher.HANDLER_PARAM_TYPES, _ContextParam, _PayloadParam)
+    HANDLER_PARAM_TYPES = (
+        *Matcher.HANDLER_PARAM_TYPES,
+        _ContextParam,
+    )
 
     @classmethod
     def append_handler(cls, handler, parameterless=None):
@@ -85,27 +69,9 @@ class RouteMatcher(Matcher):
         if not is_coroutine_callable(handler):
             raise TypeError("Route handlers must be async")
         parsed = _RouteHandler.parse(call=handler, parameterless=parameterless, allow_types=cls.HANDLER_PARAM_TYPES)
-        if any(isinstance(p.field_info, _PayloadParam) for p in parsed.params[1:]):
-            raise TypeError("Use EventMessage() for a non-leading message parameter")
         cls.with_context |= _uses_context(parsed)
         cls.handlers.append(parsed)
         return parsed
-
-    @classmethod
-    def got(cls, *args, **kwargs) -> NoReturn:
-        raise NotImplementedError("RouteMatcher.got cannot persist a native matcher; use RouteResult with need_input")
-
-    @classmethod
-    def receive(cls, *args, **kwargs) -> NoReturn:
-        raise NotImplementedError(
-            "RouteMatcher.receive cannot install a global listener; use RouteResult with need_input"
-        )
-
-    @classmethod
-    async def pause(cls, *args, **kwargs) -> NoReturn:
-        raise NotImplementedError("RouteMatcher cannot suspend a native handler; use RouteResult with need_input")
-
-    reject = reject_arg = reject_receive = pause
 
     def _stage(self, result):
         if self.result is not None:
@@ -128,9 +94,21 @@ class RouteMatcher(Matcher):
         self.context = context
         self.result = None
         self.handled = False
+        self.waiting = False
+        # Stacked native decorators may rebuild a standard Dependent.
+        self.remain_handlers = [
+            h if isinstance(h, _RouteHandler) else _RouteHandler(h.call, h.params, h.parameterless)
+            for h in self.remain_handlers
+        ]
         token = current_handler.set(None)
         try:
             await self.simple_run(bot, event, {}, stack=stack, dependency_cache=cache)
+        except* RejectedException:
+            await self.resolve_reject()
+            self.handled = self.waiting = True
+        except* PausedException:
+            self.handled = True
+            self.waiting = bool(self.remain_handlers)
         except* FinishedException:
             self.handled = True
         finally:

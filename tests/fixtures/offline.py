@@ -1,16 +1,20 @@
-from nonebot_plugin_strategy_router import Provider as Base
+from nonebot_plugin_strategy_router import Extension as Base
 from nonebot_plugin_strategy_router import RouteDecision
 
 
-class Provider(Base):
+class OfflineExtension(Base):
     def __init__(self):
         self.started = self.closed = 0
 
-    async def startup(self):
+    async def on_startup(self):
         self.started += 1
 
-    async def aclose(self):
+    async def on_shutdown(self):
         self.closed += 1
 
-    async def decide(self, *, state, options):
+    async def select(self, request):
+        _state, options = request.state, request.candidates
         return RouteDecision.matched(next(iter(options)))
+
+
+__extension__ = OfflineExtension

@@ -2,42 +2,43 @@
 
 from typing import Annotated
 
-from nonebot import require
-from nonebot.adapters import Message
+from nonebot import on_command, require
+from nonebot.adapters import Bot, Event, Message
 from nonebot.params import CommandArg, EventMessage
 
 require("nonebot_plugin_strategy_router")
-from uniperm import NodeSpec, declare
 
-from nonebot_plugin_strategy_router import RouteContext, RouteResult, on_route
 
-declare(NodeSpec("demo.read", description="Use the read-only router examples"))
+from nonebot_plugin_strategy_router import RouteContext, RouteResult, list_routes, on_route
 
 echo = on_route(
     "demo.echo",
     "Echo the original message",
-    permission_node="demo.read",
-    cmd="demo_echo",
-    force_whitespace=True,
 )
 
 
 @echo.handle()
-async def echo_message(
-    message: Annotated[Message, EventMessage()],
-    args: Annotated[Message | None, CommandArg()],
-):
-    if args is None:
-        await echo.finish(message)
-    await echo.finish(args or "Usage: demo_echo <text>")
+async def echo_message(message: Annotated[Message, EventMessage()]):
+    await echo.finish(message)
+
+
+async def can_echo(bot: Bot, event: Event) -> bool:
+    return any(route.route_id == "demo.echo" for route in await list_routes(bot, event))
+
+
+shortcut = on_command("demo_echo", permission=can_echo, force_whitespace=True)
+
+
+@shortcut.handle()
+async def echo_argument(args: Annotated[Message, CommandArg()]):
+    await shortcut.finish(args)
 
 
 report = on_route(
     "demo.report",
     "Count report attachments",
-    permission_node="demo.read",
+    shareable=True,
     accepts={"text", "file"},
-    private_only=True,
     affinity="sticky",
 )
 
@@ -48,6 +49,6 @@ async def inspect_report(ctx: RouteContext):
         await report.finish("Report complete.")
     files = [ref for ref in ctx.attachments if ref.kind == "file"]
     if not files:
-        return RouteResult("Please upload a file.", "need_input", missing=("file",))
+        return RouteResult(message="Please upload a file.", status="need_input", missing=("file",))
     # Count the native segments without opening any file or following any URL.
-    return RouteResult(f"Files received: {len(files)}. Send end to finish.", "working")
+    return RouteResult(message=f"Files received: {len(files)}. Send end to finish.", status="working")

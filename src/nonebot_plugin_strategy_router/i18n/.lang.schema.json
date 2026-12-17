@@ -38,16 +38,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "use": {
-              "title": "use",
-              "description": "value of lang item type 'use'",
-              "type": "string"
-            },
-            "manage": {
-              "title": "manage",
-              "description": "value of lang item type 'manage'",
-              "type": "string"
-            },
             "expired": {
               "title": "expired",
               "description": "value of lang item type 'expired'",
@@ -69,11 +59,6 @@
             "unavailable": {
               "title": "unavailable",
               "description": "value of lang item type 'unavailable'",
-              "type": "string"
-            },
-            "forget_command": {
-              "title": "forget_command",
-              "description": "value of lang item type 'forget_command'",
               "type": "string"
             },
             "forget": {
@@ -262,24 +247,6 @@
             }
           }
         },
-        "command": {
-          "title": "Command",
-          "description": "Scope 'command' of lang item",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "new": {
-              "title": "new",
-              "description": "value of lang item type 'new'",
-              "type": "string"
-            },
-            "empty": {
-              "title": "empty",
-              "description": "value of lang item type 'empty'",
-              "type": "string"
-            }
-          }
-        },
         "error": {
           "title": "Error",
           "description": "Scope 'error' of lang item",
@@ -399,15 +366,7 @@
               "title": "continue",
               "description": "value of lang item type 'continue'",
               "type": "string"
-            }
-          }
-        },
-        "help": {
-          "title": "Help",
-          "description": "Scope 'help' of lang item",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
+            },
             "status": {
               "title": "status",
               "description": "value of lang item type 'status'",
@@ -418,9 +377,9 @@
               "description": "value of lang item type 'tasks'",
               "type": "string"
             },
-            "new": {
-              "title": "new",
-              "description": "value of lang item type 'new'",
+            "pause": {
+              "title": "pause",
+              "description": "value of lang item type 'pause'",
               "type": "string"
             },
             "resume": {
@@ -436,6 +395,47 @@
             "forget": {
               "title": "forget",
               "description": "value of lang item type 'forget'",
+              "type": "string"
+            }
+          }
+        },
+        "help": {
+          "title": "Help",
+          "description": "Scope 'help' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "page": {
+              "title": "page",
+              "description": "value of lang item type 'page'",
+              "type": "string"
+            },
+            "missing": {
+              "title": "missing",
+              "description": "value of lang item type 'missing'",
+              "type": "string"
+            }
+          }
+        },
+        "manage": {
+          "title": "Manage",
+          "description": "Scope 'manage' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "saved": {
+              "title": "saved",
+              "description": "value of lang item type 'saved'",
+              "type": "string"
+            },
+            "invalid": {
+              "title": "invalid",
+              "description": "value of lang item type 'invalid'",
+              "type": "string"
+            },
+            "confirm": {
+              "title": "confirm",
+              "description": "value of lang item type 'confirm'",
               "type": "string"
             }
           }

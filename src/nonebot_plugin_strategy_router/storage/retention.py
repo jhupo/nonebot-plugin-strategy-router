@@ -1,30 +1,45 @@
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 
 from .models import Conversation, History, Outbox, Task, Turn
 from .store import PENDING
 
 
 async def cleanup(store):
-    cutoff = store.now() - store.retention
+    now = store.now()
+    cutoff = now - store.retention
+    # Lock only scopes with expired data. Re-evaluate under the same lock as claim().
+    stale = (
+        select(Task.scope)
+        .where(Task.updated <= cutoff)
+        .union(
+            select(History.scope).where(History.created <= cutoff),
+            select(Outbox.scope).where(Outbox.created <= cutoff),
+            select(Turn.scope).where(Turn.created <= cutoff, Turn.status.not_in(PENDING)),
+            select(Conversation.scope).where(Conversation.pending["expires"].as_float() <= now),
+        )
+    )
     async with store.tx() as db:
-        for cls in (History, Outbox, Turn):
-            statement = delete(cls).where(cls.created <= cutoff)
-            if cls is Turn:
-                statement = statement.where(Turn.status.not_in(PENDING))
-            await db.execute(statement)
-        await db.execute(
-            update(Conversation)
-            .where(Conversation.active.in_(select(Task.id).where(Task.updated <= cutoff)))
-            .values(active=None, pending=None)
-        )
-        await db.execute(delete(Task).where(Task.updated <= cutoff))
-        await db.execute(
-            update(Conversation).where(
-                Conversation.pending.is_not(None),
-                Conversation.pending["expires"].as_float() <= store.now(),
-                Conversation.expires <= store.now(),
+        scopes = (await db.scalars(stale)).all()
+    for scope in scopes:
+        async with store.tx() as db:
+            c = await store.lock(db, scope)
+            if c.expires > store.now():
+                continue
+            for model in (History, Outbox):
+                await db.execute(delete(model).where(model.scope == scope, model.created <= cutoff))
+            await db.execute(
+                delete(Turn).where(
+                    Turn.scope == scope,
+                    Turn.created <= cutoff,
+                    Turn.status.not_in(PENDING),
+                    ~select(Outbox.turn_id).where(Outbox.turn_id == Turn.id).exists(),
+                )
             )
-            # Strip all retained content but reject a late confirmation once, rather
-            # than letting an isolated "yes" start a new business operation.
-            .values(pending={"expired": True, "token": "expired"})
-        )
+            expired = await db.scalars(select(Task.id).where(Task.scope == scope, Task.updated <= cutoff))
+            if c.active in set(expired):
+                c.active = c.pending = None
+                c.version += 1
+            elif c.pending and c.pending.get("expires", float("inf")) <= now:
+                c.pending = {"expired": True, "token": "expired"}
+                c.version += 1
+            await db.execute(delete(Task).where(Task.scope == scope, Task.updated <= cutoff))

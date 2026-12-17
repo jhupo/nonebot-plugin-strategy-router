@@ -1,4 +1,4 @@
-class ProviderError(Exception):
+class ExtensionError(Exception):
     """A failed request is not a no-match decision."""
 
     def __init__(self, reason: str, *, retryable: bool = False, retry_after: float = 0.2):

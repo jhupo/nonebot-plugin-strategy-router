@@ -1,0 +1,174 @@
+"""Resolve the deployment boundary before evaluating any business matcher."""
+
+import re
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, replace
+
+from nonebot.permission import SUPERUSER
+
+from ..matcher import RouteMatches
+from ..storage import bindings as storage
+from ..storage.models import RouteBinding
+from .scope import Source, digest, identify
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    routes: frozenset[str]
+    conversation: str
+    trigger: str
+    direct: bool
+    version: str
+    history: str
+
+    @property
+    def shared(self):
+        return self.conversation == "shared"
+
+
+async def resolve(db, source, defaults):
+    rows = await storage.bindings(db, source.namespace, source.subjects)
+    return await _policy(db, source, defaults, rows, source.subjects)
+
+
+async def _policy(db, source, defaults, rows, subjects):
+    primary, *limits = subjects
+    base = rows.get(primary)
+    names = tuple(base.groups) if base and base.groups is not None else defaults
+    restrictions = [rows[k].groups for k in limits if k in rows and rows[k].groups is not None]
+    catalog = await storage.groups(db, source.namespace, set(names).union(*restrictions))
+
+    def expand(keys):
+        return {route for k in keys if k in catalog for route in catalog[k].routes}
+
+    allowed = expand(names)
+    for limit in restrictions:
+        allowed.intersection_update(expand(limit))
+    direct = any(catalog[k].mode == "direct" for k in names if k in catalog)
+    if direct and len(names) != 1:
+        allowed.clear()
+    conversation = base.conversation if base and not source.private else "personal"
+    trigger = base.trigger if base and not source.private else "mention"
+    history = digest(
+        "scene",
+        source.namespace,
+        source.thread,
+        base.generation if base else "initial",
+        conversation,
+        sorted((k, catalog[k].revision) for k in names if k in catalog),
+    )
+    version = digest(
+        history,
+        names,
+        [(k, rows[k].revision) for k in subjects if k in rows],
+        [(k, v.revision) for k, v in catalog.items()],
+    )
+    return Policy(frozenset(allowed), conversation, trigger, direct, version, history)
+
+
+class Access:
+    def __init__(self, bot, event, store):
+        self.bot, self.event, self.store = bot, event, store
+        self.matches = RouteMatches(bot)
+
+    async def authenticate(self, *, event_id=None):
+        self.source = await Source.resolve(self.store.config.strategy_router_tenant, self.bot, self.event)
+        if not self.source:
+            return False
+        async with self.store.tx() as db:
+            self.policy = await resolve(db, self.source, self.store.config.strategy_router_default_groups)
+        self.identity = identify(
+            self.bot, self.event, self.source, self.policy, await SUPERUSER(self.bot, self.event), event_id
+        )
+        return True
+
+    async def recheck(self, db=None):
+        if db is None:
+            async with self.store.tx() as session:
+                return await self.recheck(session)
+        return self.policy == await resolve(db, self.source, self.store.config.strategy_router_default_groups)
+
+    def candidates(self, registry):
+        for key in sorted(self.policy.routes):
+            if route := registry.get(key):
+                yield route
+
+    def owns(self, task):
+        return not self.policy.shared or self.identity.admin or task.details.get("owner") == self.source.actor
+
+    async def can_deliver(self, registry, route):
+        if not await self.recheck():
+            return False
+        if not route:
+            return True
+        binding = registry.get(route)
+        return binding is not None and await self.permits(binding)
+
+    async def permits(self, binding, event=None):
+        spec = binding.spec
+        if spec.route_id not in self.policy.routes or (self.policy.shared and not spec.shareable):
+            return False
+        async with AsyncExitStack() as stack:
+            return await binding.check_perm(self.bot, event if event is not None else self.event, stack, {})
+
+
+async def save_group(router, source, name, routes, *, mode="auto", expected=None):
+    """Replace a group atomically. The host must authorize administrative calls."""
+    keys = sorted(set(routes))
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) or mode not in ("direct", "auto"):
+        raise ValueError("Invalid group")
+    if any(not router.registry.get(k) for k in keys) or (mode == "direct" and len(keys) != 1):
+        raise ValueError("Invalid route selection")
+    async with storage.edit(router.store, source.namespace) as db:
+        await storage.save_group(db, source.namespace, name, keys, mode, expected)
+
+
+async def bind(
+    router,
+    source,
+    names,
+    *,
+    conversation="personal",
+    trigger="mention",
+    user=None,
+    private_user=None,
+    preview=False,
+    expected=None,
+):
+    """None restores defaults; an empty list explicitly disables the subject."""
+    if conversation not in ("personal", "shared", "hybrid") or trigger not in ("mention", "all"):
+        raise ValueError("Invalid conversation settings")
+    if user and (private_user or source.private):
+        raise ValueError("Invalid subject")
+    if (source.private or user or private_user) and (conversation != "personal" or trigger != "mention"):
+        raise ValueError("Only a scene can set sharing or triggers")
+    target = source
+    if user or private_user:
+        target = replace(source, actor=digest("user", str(user or private_user)), private=bool(private_user))
+    # A scene-wide change must not inherit the administrator's personal restrictions.
+    subjects = target.subjects if user else target.subjects[:1]
+    key = subjects[-1]
+    defaults = router.config.strategy_router_default_groups
+    async with storage.edit(router.store, source.namespace) as db:
+        rows = await storage.bindings(db, source.namespace, subjects)
+        before = await _policy(db, target, defaults, rows, subjects)
+        if names is not None:
+            names = sorted(set(names))
+            catalog = await storage.groups(db, source.namespace, names)
+            if len(catalog) != len(names) or (len(names) > 1 and any(g.mode == "direct" for g in catalog.values())):
+                raise ValueError("Invalid group selection")
+            if conversation == "shared" and any(
+                not (r := router.registry.get(k)) or not r.spec.shareable for g in catalog.values() for k in g.routes
+            ):
+                raise ValueError("Route has not opted into sharing")
+        proposed = RouteBinding(
+            namespace=source.namespace, subject=key, groups=names, conversation=conversation, trigger=trigger
+        )
+        rows[key] = proposed
+        after = await _policy(db, target, defaults, rows, subjects)
+        version = digest(key, before.version, after.version, conversation, trigger, names)
+        if preview:
+            return version, before, after
+        if expected is not None and expected != version:
+            raise ValueError("Binding or group changed")
+        await storage.save_binding(db, proposed)

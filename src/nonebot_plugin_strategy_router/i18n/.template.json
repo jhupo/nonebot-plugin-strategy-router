@@ -15,8 +15,6 @@
         {
           "subtype": "permission",
           "types": [
-            "use",
-            "manage",
             "expired"
           ]
         },
@@ -25,7 +23,6 @@
           "types": [
             "busy",
             "unavailable",
-            "forget_command",
             "forget",
             "expired",
             "early",
@@ -76,13 +73,6 @@
           ]
         },
         {
-          "subtype": "command",
-          "types": [
-            "new",
-            "empty"
-          ]
-        },
-        {
           "subtype": "error",
           "types": [
             "storage",
@@ -117,18 +107,28 @@
           "types": [
             "yes",
             "no",
-            "continue"
+            "continue",
+            "status",
+            "tasks",
+            "pause",
+            "resume",
+            "cancel",
+            "forget"
           ]
         },
         {
           "subtype": "help",
           "types": [
-            "status",
-            "tasks",
-            "new",
-            "resume",
-            "cancel",
-            "forget"
+            "page",
+            "missing"
+          ]
+        },
+        {
+          "subtype": "manage",
+          "types": [
+            "saved",
+            "invalid",
+            "confirm"
           ]
         }
       ]

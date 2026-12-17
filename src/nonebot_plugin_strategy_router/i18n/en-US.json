@@ -4,17 +4,14 @@
     "plugin": {
       "name": "Strategy Router",
       "description": "Route authorized requests and pass native events to the selected handler.",
-      "usage": "Send requests directly. Use {command} for task controls."
+      "usage": "Send a request or use the host routing API."
     },
     "permission": {
-      "use": "Use the strategy router",
-      "manage": "Manage the strategy router",
       "expired": "Your permission is no longer valid."
     },
     "prompt": {
       "busy": "Too many requests await confirmation. Try again later.",
       "unavailable": "The original message is unavailable. Please send it again.",
-      "forget_command": "Delete tasks, history and pending replies? Use {command} forget yes or {command} forget no.",
       "forget": "Delete tasks, history and pending replies in this conversation? Reply yes or no.",
       "expired": "The confirmation expired. Send the original request again.",
       "early": "Please reply after you receive the confirmation prompt.",
@@ -37,10 +34,10 @@
     },
     "task": {
       "none": "No tasks are available.",
-      "not_found": "Specify a unique task ID. Use {command} tasks to list your tasks.",
+      "not_found": "No unique task found.",
       "completed": "This one-time task is complete.",
       "resumed": "Resumed {route}. Please continue.",
-      "suspended": "Task paused. Use {command} resume <task-id> to resume it.",
+      "suspended": "Paused. Send a new request.",
       "forgotten": "Tasks and history cleared for this conversation.",
       "idle": "There is no active task to cancel.",
       "cancelled": "Current request cancelled."
@@ -53,10 +50,6 @@
       "unsupported": "No route can process this attachment.",
       "clarify": "What would you like to do with these attachments?",
       "same_message": "Send the file and description in the same message."
-    },
-    "command": {
-      "new": "Send your next request as a regular message to start a new task.",
-      "empty": "Enter a request or use {command} tasks to list tasks."
     },
     "error": {
       "storage": "Storage is unavailable. The result cannot be confirmed.",
@@ -82,15 +75,22 @@
     "words": {
       "yes": "yes|y",
       "no": "no|n",
-      "continue": "continue|go on"
+      "continue": "continue|go on",
+      "status": "show current task",
+      "tasks": "list tasks",
+      "pause": "start new task",
+      "resume": "resume last task",
+      "cancel": "cancel current task",
+      "forget": "forget tasks"
     },
     "help": {
-      "status": "Show the current task",
-      "tasks": "List tasks in this conversation",
-      "new": "Pause the current task and route the next message anew",
-      "resume": "Resume a task by ID",
-      "cancel": "Cancel the current task and queued messages",
-      "forget": "Clear tasks and history after confirmation"
+      "page": "Page {page}/{total}",
+      "missing": "No visible routes."
+    },
+    "manage": {
+      "saved": "Routing configuration saved.",
+      "invalid": "Invalid or expired router command. Check the group, mode and routes.",
+      "confirm": "Confirm routing change: {change}. Within 120 seconds run router confirm {token} with the host command prefix."
     }
   }
 }
