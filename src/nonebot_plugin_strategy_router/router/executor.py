@@ -64,14 +64,15 @@ class RouteExecutor:
         self.interactions = interactions
         self.prompts = prompts
 
-    async def execute(self, claim, access, request, stop, binding, task, *, source, rerouted=False):
+    async def execute(self, claim, access, request, stop, selected, *, source, rerouted=False):
+        binding, task = selected.binding, selected.task
         await check(access, binding, task, event=request.event)
         spec = binding.spec
         if expired(request.attachments, self.store.now()):
             raise Rejected("expired", "file.expired")
         if not compatible(binding, request):
             raise Rejected("incompatible", "route.incompatible")
-        if task:
+        if task and not (request.ambient and access.policy.direct):
             local = binding()
             if task.details.get("native"):
                 if task.details.get("waiter") != access.source.actor:
@@ -94,6 +95,8 @@ class RouteExecutor:
         if match is None:
             raise Rejected("no_match", "route.no_match")
         if (needs := expected(task)) and not set(needs).intersection(a.kind for a in request.attachments):
+            if request.ambient:
+                return DispatchResult.ignored("ambient_missing_attachment")
             # No handler will run. Finish rule cleanup before changing task ownership.
             await access.matches.stack.aclose()
             await check(access, binding, task, event=request.event)
@@ -141,7 +144,13 @@ class RouteExecutor:
             raise Rejected("incompatible", "file.same_message")
         await self.store.verify(claim, route=spec.route_id)
         try:
-            with timed("handler", route=spec.route_id) as fields:
+            with timed(
+                "handler",
+                route=spec.route_id,
+                action=selected.action,
+                task_id=task_id if not request.notice else None,
+                turn_id=claim.turn.id,
+            ) as fields:
                 result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
                 fields["result"] = result.status
         except TimeoutError as exc:
@@ -149,6 +158,8 @@ class RouteExecutor:
         await self.store.verify(claim)
         await check(access, binding, task, event=request.event)
         if result.status == "out_of_scope":
+            if request.ambient:
+                return DispatchResult.ignored("ambient_out_of_scope")
             if not task or rerouted or access.policy.direct or not access.owns(task) or spec.context_scope == "local":
                 return DispatchResult("no_match", msg.route.out_of_scope())
             self.prompts.remember(claim, "reroute", request)

@@ -32,6 +32,29 @@ def cases():
             yield state, options, wanted
 
 
+def image_cases():
+    options = {
+        f"support:{action}": RouteCandidate(group="support", description="Diagnose software errors.", action=action)
+        for action in ("new", "continue")
+    }
+    for file, text, status, wanted in (
+        ("python", "What is wrong here?", "completed", "support:new"),
+        ("postgres", "Same problem after step two", "active", "support:continue"),
+        ("postgres", "", "waiting_input", "support:continue"),
+        ("menu", "", "waiting_input", "no_match"),
+    ):
+        state = RouteState(
+            text=text,
+            attachments=("image",),
+            status=status,
+            summary="PostgreSQL connection refused on localhost port 5432",
+            question="Please upload the connection error" if status == "waiting_input" else "",
+            expected=("image",) if status == "waiting_input" else (),
+        )
+        data = (Path(__file__).parent / "fixtures" / f"{file}.png").read_bytes()
+        yield state, options, wanted, (("image/png", data),)
+
+
 async def test_live_routing():
     backend = os.getenv("ROUTER_EVAL_PROVIDER")
     if backend not in {"openai", "jev"}:
@@ -55,13 +78,16 @@ async def test_live_routing():
     changes = 0
     try:
         await provider.on_startup()
-        for index, (state, options, wanted) in enumerate(cases(), 1):
+        samples = [(state, options, wanted, ()) for state, options, wanted in cases()]
+        if os.getenv("ROUTER_EVAL_IMAGES") == "1":
+            samples.extend(image_cases())
+        for index, (state, options, wanted, images) in enumerate(samples, 1):
             predictions = []
             for order in (list(options), list(reversed(options))):
                 labels = {f"c{i}": name for i, name in enumerate(order, 1)}
                 try:
                     decision = await provider.select(
-                        RouteRequest(state=state, candidates={k: options[v] for k, v in labels.items()})
+                        RouteRequest(state=state, images=images, candidates={k: options[v] for k, v in labels.items()})
                     )
                     actual = labels[decision.key] if decision.key else decision.status
                 except ExtensionError:

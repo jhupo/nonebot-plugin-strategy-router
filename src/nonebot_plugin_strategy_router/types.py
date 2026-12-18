@@ -162,6 +162,11 @@ class DispatchResult:
     delivery: Literal["sent", "held", "pending", "unknown", "cancelled"] | None = None
     accepted: bool = True
     token: str | None = field(default=None, repr=False)
+    reason: str | None = None
+
+    @classmethod
+    def ignored(cls, reason: str) -> "DispatchResult":
+        return cls("ignored", accepted=False, reason=reason)
 
 
 @dataclass(frozen=True, slots=True)

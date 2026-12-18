@@ -116,7 +116,7 @@ class RouteSelector:
             if not restricted and await access.matches.get(binding, request):
                 available.append(Candidate(binding))
         if not restricted:
-            available.extend(paused)
+            available.extend(c for c in paused if not (request.ambient and c.task.details.get("native")))
         emit(
             "candidates", "filtered", routes=sorted({c.binding.spec.route_id for c in available}), count=len(available)
         )

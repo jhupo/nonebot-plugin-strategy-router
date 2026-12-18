@@ -33,6 +33,12 @@
 
 排查时区分 `no_match`（没有适用业务）与 `extension_error`（扩展异常、超时或返回格式错误）。先核对模型和 API 地址，再检查权限和候选。不要在日志中记录凭据、事件正文或附件链接。
 
+## 全量群聊与图文评测
+
+启用 `--trigger all` 前请确认群成员知情。普通消息即使最终静默也可能产生模型费用；开启图片选路后，本轮图片也可能外发。先限制路由组、业务权限与规则，再检查请求量、排队时间和错误率。Jev 的意图和关联阶段可能分别提交一次图片。
+
+在源码检出目录中，配置 `ROUTER_EVAL_PROVIDER`（`openai` 或 `jev`）、`ROUTER_EVAL_KEY` 和对应模型的 `ROUTER_EVAL_MODEL`，按需配置 `ROUTER_EVAL_BASEURL`。设置 `ROUTER_EVAL_IMAGES=1` 后执行 `python -m pytest -q -s tests/evaluate.py`，将额外使用合成的数据库报错、Python 报错和菜单截图，交换候选顺序进行有费用的真实请求。按 `correct`、`expected`、`order_changes` 评估结果；用例通过只表示请求无扩展错误，不是准确率保证。常规测试不调用外部模型。
+
 ## 结构化日志
 
 插件复用 NoneBot 的 Loguru，不安装额外的日志处理器。控制台显示 `key=value`，采集端直接读取 `record["extra"]`，按 `component="strategy-router"` 过滤。每次调度的 `trace_id` 独立，跨并发任务传递；使用 `turn_id` 关联持久化轮次及后台补投，不使用平台原始消息 ID。每条记录包含 `phase` 和 `result`。
@@ -45,9 +51,9 @@
 | `permission` | 按 `route` 记录首次业务权限结果及后续变化。重复复核照常执行，不重复输出相同结果。 |
 | `candidates` | `routes` 为去重后的候选路由，`count` 为候选动作数，同一业务可能有多个动作。DEBUG 下 `eligibility` 汇总仅限本地、输入不兼容和权限拒绝的数量。 |
 | `decision` | `route`、`source`、`model`、`duration_ms`。扩展选路含取图及重试；本地决策不调用模型，`model` 为 `null`。 |
-| `handler` | 按 `route` 查看执行结果和 `duration_ms`，包括超时、取消或失败。 |
+| `handler` | 按 `route`、实际 `action`、`task_id` 和 `turn_id` 查看执行结果和 `duration_ms`，包括超时、取消或失败。 |
 | `delivery` | `sent` 为已发送，`delegated` 表示交给宿主发送，`unknown` 表示结果不确定，不应盲目重发。后台补投按 `turn_id` 查找。 |
-| `turn` | 每次 `Router.dispatch()` 的最终状态、`accepted`、`route`、`delivery` 和包含排队的总耗时 `duration_ms`。 |
+| `turn` | 每次 `Router.dispatch()` 的最终状态、`reason`、`accepted`、`route`、`task_id`、`delivery` 和包含排队的总耗时 `duration_ms`。 |
 | `lifecycle` / `configuration` | 启停耗时、扩展、路由数量、并发上限、图片开关，以及已保存的路由组和绑定变更。 |
 | `input` / `images` | DEBUG 查看是否含文本、附件数量、取图数量、字节数和耗时。 |
 | `queue` / `scheduler` / `lease` | DEBUG 查看本地队列深度及 `wait_ms`。超时看 `step` 区分排队与执行，`lost` 表示租约复核失败。 |
@@ -56,6 +62,8 @@
 | `recovery` | 按 `turn_id` 查重放、补投放弃原因和异常；`review` 表示业务可能已执行，需人工核对。 |
 
 排查慢请求时可临时设置 NoneBot 的 `LOG_LEVEL=DEBUG`，注意宿主与其他插件也可能输出敏感信息。先查 `turn`，再按 `trace_id` 比较等待、决策、执行、提交和投递耗时；嵌套阶段不能直接相加。只有明确未送达才重试，`attempts` 统计本次投递调用的发送次数。
+
+`decision=no_match` 是模型结论；同一 `trace_id` 下 `phase=turn result=ignored reason=ambient_no_match` 是路由器的响应策略。`ambient_ambiguous` 表示歧义，`ambient_switch` 表示保护未完成任务，`extension_error` 表示扩展失败而非未命中。
 
 按实际路径记录，不补写未执行的阶段。命令在自动入口直接让行，只记录接收和忽略；直达不会生成模型候选。路由与组名会进入日志，请勿用个人信息或凭据命名。插件的阶段日志不记录正文、附件内容、回复、原始用户 ID、密钥或异常原文；宿主、适配器和业务插件的日志需单独配置。
 

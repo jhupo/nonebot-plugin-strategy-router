@@ -43,3 +43,14 @@ def test_multiturn_evaluation_contract():
         request = RouteRequest(state=state, candidates=options)
         assert RouteRequest.model_validate_json(request.model_dump_json()) == request
     assert actions == {"continue", "new", "resume", "ambiguous", "no_match"}
+
+
+def test_image_samples():
+    from evaluate import image_cases
+
+    from nonebot_plugin_strategy_router import RouteRequest
+
+    for state, options, wanted, images in image_cases():
+        request = RouteRequest(state=state, candidates=options, images=images)
+        assert wanted == "no_match" or wanted in request.candidates
+        assert request.images[0][1].startswith(b"\x89PNG\r\n\x1a\n")

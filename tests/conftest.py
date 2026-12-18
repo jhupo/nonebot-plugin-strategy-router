@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
-from nonebot.adapters.onebot.v11 import Adapter, Bot, Message, PrivateMessageEvent
+from nonebot.adapters.onebot.v11 import Adapter, Bot, GroupMessageEvent, Message, PrivateMessageEvent
 from nonebug import NONEBOT_INIT_KWARGS, NONEBOT_START_LIFESPAN
 
 _tmp = tempfile.TemporaryDirectory()
@@ -147,6 +147,21 @@ def event():
             to_me=True,
             **extra,
         )
+
+    return build
+
+
+@pytest.fixture
+def group(bot, event):
+    bot.get_group_info = AsyncMock(return_value={})
+    bot.get_group_member_info = AsyncMock(return_value={"role": "member"})
+
+    def build(text="hello", user=103, scene=11, directed=True, mid=None):
+        data = event(text, user=user, mid=mid).model_dump()
+        data.update(
+            message_type="group", sub_type="normal", sender={"nickname": "member", "role": "member"}, to_me=directed
+        )
+        return GroupMessageEvent(group_id=scene, **data)
 
     return build
 

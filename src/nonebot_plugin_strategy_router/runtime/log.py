@@ -77,6 +77,8 @@ def trace_dispatch(dispatch):
                     result=result.status,
                     accepted=result.accepted,
                     route=result.route_id,
+                    task_id=result.task_id,
+                    reason=result.reason,
                     turn_id=result.turn_id or None,
                     delivery=result.delivery,
                 )

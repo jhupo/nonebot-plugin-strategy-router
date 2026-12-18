@@ -2,7 +2,7 @@
 
 把发给机器人的自然语言和附件交给有权限的业务 Matcher。模型只在本轮候选中选一个动作，不生成业务回复，也不执行工具。支持 OpenAI Responses、Jev 和本地扩展。
 
-**v0.4.1** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
+**v0.4.2** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
 
 ## 在现有 NoneBot2 项目中使用
 
@@ -24,6 +24,10 @@ STRATEGY_ROUTER_BUILTIN_PLUGINS=["message","manage"]
 ```
 
 改用 `@jev` 时安装 `.[sqlite,jev]`（官方 `typesafe-sdk`），更换密钥，并清除上一家服务的地址、模型和思考等级。两者共用 `MODEL`、`BASEURL`、`KEY`，`REASONING_EFFORT` 仅用于支持它的 OpenAI 模型。详见 [.env.example](.env.example)。
+
+## 群聊全量识别
+
+默认仅处理指向机器人的群消息。使用 `/router bind team --trigger all` 并确认后，自动组会识别普通群消息，未命中或有歧义时不回复、不创建追问、不阻断其他 Matcher。**静默不代表不调用模型**。直达组不调用模型，需用业务 `rule` 限定接收范围。详见[群聊响应策略](docs/integration.md#群聊响应策略)。
 
 ## 图片选路
 

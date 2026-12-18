@@ -113,7 +113,13 @@ class JevExtension(Extension):
         return await self._score(budget, state, {k: v.model_dump() for k, v in linked.items()}, stage="association")
 
     async def _score(self, budget, state, options, *, stage):
-        questions = {"fits": Noul(instructions=self.prompt + "\n\nDoes at least one option apply to this request?")}
+        fits_question = (
+            "Does the current input independently request an offered capability?"
+            if stage == "intent"
+            else "Does the latest input support an offered action? Require positive evidence for a follow-up "
+            "or resumption, not just a similar topic or attachment type."
+        )
+        questions = {"fits": Noul(instructions=self.prompt + "\n\n" + fits_question)}
         if len(options) > 1:
             questions["route"] = Choice(
                 instructions=self.prompt + "\n\nWhich option best matches this request?",

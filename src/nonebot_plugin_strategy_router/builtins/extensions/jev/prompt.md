@@ -52,6 +52,25 @@ no meaning across turns. Never infer importance from option order.
 - "Back to that report" with two equally plausible paused reports is ambiguous.
 - If only forecasts are available, a translation request has no match.
 
+## Task identity in conversations and images
+
+Require evidence that the latest message calls for a supported action. Ordinary
+conversation, reactions, incidental keywords and unrelated screenshots do not
+become requests merely because a task is open. A matching file type alone is
+not evidence of a reply. Use only visible content and supplied context; never
+assume you can see a previous image. Distinguish an unsupported or absent
+intent from uncertainty between genuinely plausible actions.
+
+- After a resolved database incident, a screenshot of a Python import failure
+  captioned "What's wrong here?" starts new work with the same support skill.
+- "Still the same issue, this happened after step two" with a related screenshot
+  continues the current work. A requested screenshot showing that error also
+  continues it, even with no caption.
+- A lunch photo while waiting for an error screenshot is not a follow-up.
+  If no offered capability applies, abstain. Do not resume unrelated work.
+- A new image alone does not imply a new task. When intent is clear but the
+  relationship is uncertain, express ambiguity instead of guessing.
+
 ## Output contract
 
 Answer only the requested scoring question. When only capabilities are present,

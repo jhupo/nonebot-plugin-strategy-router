@@ -72,7 +72,15 @@ class Router:
             received(bot, event)
             emit("admission", "disabled", reason="closed" if self.scheduler.closed else "disabled")
             return DispatchResult("disabled", accepted=False)
+        ambient = False
         try:
+            ambient = (
+                replay.payload["ambient"]
+                if replay
+                else automatic
+                and event.get_type() == "message"
+                and not (route_id or operation or choice or event.is_tome())
+            )
             access = Access(bot, event, self.store)
             if not await access.authenticate(event_id=event_id, log_received=True):
                 emit("admission", "denied", reason="invalid_source", level="WARNING")
@@ -88,7 +96,7 @@ class Router:
                 conversation=policy.conversation,
                 turn_id=identity.event_key,
             )
-            ambient = replay.payload.get("ambient", False) if replay else automatic and not event.is_tome()
+            ambient = ambient and not access.source.private
             if ambient and access.policy.trigger != "all":
                 emit("admission", "ignored", reason="not_addressed")
                 return DispatchResult("ignored", accepted=False)
@@ -116,7 +124,7 @@ class Router:
             if replay:
                 if request.text != replay.payload.get("text"):
                     emit("admission", "invalid", reason="replay_input_changed")
-                    return DispatchResult("invalid")
+                    return DispatchResult("invalid", accepted=not ambient)
                 request = replace(request, target=replay.payload["target"])
             if (
                 not access.policy.routes
@@ -162,11 +170,15 @@ class Router:
                         self.controller.prompts.rollback(claim, before)
 
             result = await self.scheduler.run(identity, execute, payload=payload, replay=replay)
+            if ambient and not result.turn_id:
+                return replace(result, message=None, accepted=False)
             if result.status == "timeout" and not result.turn_id and result.message and send:
                 return await self.respond(bot, event, result, send)
             return result
         except Rejected as exc:
             emit("admission", exc.status, reason=exc.key or exc.status, level="WARNING")
+            if ambient:
+                return DispatchResult(exc.status, accepted=False, reason=exc.key or exc.status)
             return await self.respond(
                 bot,
                 event,
@@ -175,9 +187,11 @@ class Router:
             )
         except (TypeError, ValueError):
             emit("admission", "invalid", reason="invalid_input", level="WARNING")
-            return DispatchResult("invalid")
+            return DispatchResult("invalid", accepted=not ambient)
         except SQLAlchemyError:
             emit("failure", "storage", level="ERROR")
+            if ambient:
+                return DispatchResult("unavailable", accepted=False, reason="storage")
             return await self.respond(
                 bot,
                 event,
@@ -186,7 +200,7 @@ class Router:
             )
         except Exception as exc:
             emit("failure", type(exc).__name__, level="ERROR")
-            return DispatchResult("unavailable")
+            return DispatchResult("unavailable", accepted=not ambient)
 
     async def _execute(self, claim, stop, access, request, payload, send):
         pending_before = claim.pending
@@ -210,6 +224,11 @@ class Router:
             result = DispatchResult("failed", msg.error.failed())
         if stop.is_set() or asyncio.current_task().cancelling():
             raise StaleTurn
+        if request.ambient and not result.route_id and result.accepted:
+            if result.status in {"extension_error", "failed", "unavailable", "timeout", "busy"}:
+                result = replace(result, message=None, accepted=False)
+            else:
+                result = DispatchResult.ignored(f"ambient_{result.status}")
         result = replace(result, turn_id=claim.turn.id)
         new_prompt = claim.pending and (not pending_before or pending_before["token"] != claim.pending["token"])
         if new_prompt and result.status not in {"confirm", "ambiguous", "clarify"}:
@@ -237,12 +256,13 @@ class Router:
                 "committed",
                 turn_id=claim.turn.id,
                 route=result.route_id,
+                task_id=claim.task.id if claim.task else None,
                 status=claim.task.status if claim.task else None,
                 clear=claim.clear,
                 pause=claim.pause,
                 forget=claim.forget,
             )
-        if claim.pending != pending_before:
+        if (claim.pending or {}).get("token") != (pending_before or {}).get("token"):
             emit(
                 "prompt",
                 "waiting" if claim.pending else "cleared",

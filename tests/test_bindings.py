@@ -2,7 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageSegment
+from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.message import handle_event
 
 from nonebot_plugin_strategy_router import (
@@ -15,21 +15,6 @@ from nonebot_plugin_strategy_router import (
 )
 from nonebot_plugin_strategy_router.router.binding import bind, save_group
 from nonebot_plugin_strategy_router.router.scope import Source
-
-
-@pytest.fixture
-def group(bot, event):
-    bot.get_group_info = AsyncMock(return_value={})
-    bot.get_group_member_info = AsyncMock(return_value={"role": "member"})
-
-    def build(text="hello", user=103, scene=11, directed=True, mid=None):
-        data = event(text, user=user, mid=mid).model_dump()
-        data.update(
-            message_type="group", sub_type="normal", sender={"nickname": "member", "role": "member"}, to_me=directed
-        )
-        return GroupMessageEvent(group_id=scene, **data)
-
-    return build
 
 
 async def test_filter_before_rules_and_intersect(router, bot, group):

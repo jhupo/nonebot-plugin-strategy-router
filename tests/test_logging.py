@@ -50,6 +50,9 @@ async def test_pipeline_metadata(router, bot, event, records):
     ]
     assert [r["phase"] for r in records if r["phase"] in phases] == phases
     by_phase = {r["phase"]: r for r in records}
+    assert by_phase["handler"]["action"] == "new"
+    assert by_phase["handler"]["task_id"] == by_phase["turn"]["task_id"] == result.task_id
+    assert by_phase["handler"]["turn_id"] == result.turn_id
     assert by_phase["input"]["has_text"]
     assert by_phase["queue"]["wait_ms"] >= 0
     assert by_phase["storage"]["result"] == "committed"
