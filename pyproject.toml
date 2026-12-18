@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nonebot-plugin-strategy-router"
-version = "0.4.0"
+version = "0.4.1"
 description = "Capability routing and multi-turn task ownership for NoneBot2 with the OpenAI Responses API or TypeSafe Jev."
 readme = "README.md"
 license = "MIT"

@@ -2,6 +2,7 @@
 
 from ..i18n import msg
 from ..matcher.interaction import Interactions
+from ..runtime.log import emit
 from ..storage import queue
 from ..storage.tasks import list_tasks
 from ..types import DispatchResult, TaskInfo
@@ -19,6 +20,7 @@ class TaskService:
 
     async def cancel(self, access):
         turn = await queue.admit(self.store, access.identity, cancel_current=True, access=access)
+        emit("admission", "allowed", turn_id=turn.id, operation="cancel")
         self.scheduler.interrupt(turn.scope, turn.epoch)
         self.prompts.discard(turn.scope, turn.epoch)
         self.interactions.discard(turn.scope)

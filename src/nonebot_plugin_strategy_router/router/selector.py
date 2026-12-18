@@ -1,12 +1,11 @@
 import asyncio
-import time
 
-from nonebot import logger
 from nonebot_plugin_alconna.uniseg import image_fetch
 
 from ..config import TASK_TTL
 from ..errors import ExtensionError, Rejected, StaleTurn
 from ..extension import before_request
+from ..runtime.log import emit, timed
 from ..storage.tasks import suspended
 from ..types import RouteDecision, RouteRequest
 from .context import Candidate, project
@@ -62,13 +61,18 @@ class RouteSelector:
         return self.config.strategy_router_enable_images and self.extension.supports_images and bool(request.images)
 
     async def eligible(self, access, request):
+        local = incompatible = denied = 0
         for binding in access.candidates(self.registry):
-            if (
-                binding.spec.context_scope != "local"
-                and compatible(binding, request)
-                and await access.permits(binding, request.event)
-            ):
+            if binding.spec.context_scope == "local":
+                local += 1
+            elif not compatible(binding, request):
+                incompatible += 1
+            elif not await access.permits(binding, request.event):
+                denied += 1
+            else:
                 yield binding
+        if local or incompatible or denied:
+            emit("eligibility", "excluded", level="DEBUG", local=local, incompatible=incompatible, denied=denied)
 
     async def resumable(self, claim, bindings):
         routes = {
@@ -113,6 +117,9 @@ class RouteSelector:
                 available.append(Candidate(binding))
         if not restricted:
             available.extend(paused)
+        emit(
+            "candidates", "filtered", routes=sorted({c.binding.spec.route_id for c in available}), count=len(available)
+        )
         if not available:
             return RouteDecision.no_match(), {}
         if len(available) > 32 or len(request.text) > 4096 or len(request.attachments) > 32:
@@ -126,30 +133,38 @@ class RouteSelector:
             for key, item in candidates.items()
         }
         state = await project(self.store, request, current, shared=access.policy.shared)
-        start = time.monotonic()
-        try:
-            async with asyncio.timeout(self.config.strategy_router_extension_timeout_seconds) as budget:
-                context_routes = {c.binding for c in available}
-                result = await self._classify(claim, state, options, access, request, context_routes)
-            if budget.expired():
-                raise TimeoutError
-        except TimeoutError:
-            raise ExtensionError("Extension timeout") from None
-        await self.store.verify(claim)
-        if asyncio.current_task().cancelling():
-            raise asyncio.CancelledError
-        try:
-            if not isinstance(result, RouteDecision):
-                raise TypeError
-            result = RouteDecision.model_validate(result, strict=True)
-            result.validate_key(candidates)
-        except (TypeError, ValueError):
-            raise ExtensionError("Invalid provider decision") from None
-        logger.info(
-            "strategy-router phase=decision result={} duration_ms={:.1f}",
-            result.status,
-            (time.monotonic() - start) * 1000,
-        )
+        model = getattr(self.extension, "model", None)
+        with timed(
+            "decision",
+            source="extension",
+            extension=type(self.extension).__name__,
+            model=model if isinstance(model, str) else self.config.strategy_router_model or None,
+        ) as fields:
+            try:
+                async with asyncio.timeout(self.config.strategy_router_extension_timeout_seconds) as budget:
+                    context_routes = {c.binding for c in available}
+                    result = await self._classify(claim, state, options, access, request, context_routes)
+                if budget.expired():
+                    raise TimeoutError
+            except TimeoutError:
+                fields["result"] = "timeout"
+                raise ExtensionError("Extension timeout") from None
+            await self.store.verify(claim)
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
+            try:
+                if not isinstance(result, RouteDecision):
+                    raise TypeError
+                result = RouteDecision.model_validate(result, strict=True)
+                result.validate_key(candidates)
+            except (TypeError, ValueError):
+                raise ExtensionError("Invalid provider decision") from None
+            selected = candidates.get(result.key)
+            fields.update(
+                result=result.status,
+                route=selected.binding.spec.route_id if selected else None,
+                action=selected.action if selected else None,
+            )
         return result, candidates
 
     async def _classify(self, claim, state, options, access, request, context_routes):
@@ -165,7 +180,9 @@ class RouteSelector:
             await verify()
             images = ()
             if self.uses_images(request):
-                images = await fetch_images(request, access.bot)
+                with timed("images", count=len(request.images), level="DEBUG") as log:
+                    images = await fetch_images(request, access.bot)
+                    log.update(result="loaded", bytes=sum(len(data) for _, data in images))
                 await verify()
             token = before_request.set(verify)
             try:

@@ -19,6 +19,7 @@ from .... import (
 )
 from ....i18n import msg, t, words
 from ....router.context import Input, capture
+from ....runtime.log import log_ignored
 
 controls = {
     phrase: action for action in ("pause", "cancel", "resume", "status", "tasks", "forget") for phrase in words(action)
@@ -106,7 +107,11 @@ async def handle_message(bot: Bot, event: Event, matcher: Matcher, state: T_Stat
         if text in controls_or_choices
         else Input(event, event.get_plaintext().strip(), (), state=state)
     )
-    if is_command(bot, req) or (not req.attachments and text in controls):
+    if is_command(bot, req):
+        log_ignored(bot, event, "command")
+        return
+    if not req.attachments and text in controls:
+        log_ignored(bot, event, "control_bypass")
         return
     choice = None
     if not req.attachments and text in words("yes") | words("no") | {"1", "2", "3", "4", "5"}:

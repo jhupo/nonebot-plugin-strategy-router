@@ -1,10 +1,12 @@
 """Local state transitions: commands, confirmation, affinity, then classification."""
 
 from dataclasses import replace
+from time import monotonic
 
 from ..config import FOLLOWUP_TTL, TASK_TTL
 from ..errors import Rejected
 from ..i18n import msg
+from ..runtime.log import emit
 from ..storage.outbox import prompt_status
 from ..types import DispatchResult
 from .context import Candidate, expected, expired, previous
@@ -24,6 +26,7 @@ class TurnController:
         self.executor = RouteExecutor(self.store, tasks.interactions, self.prompts, self.registry)
 
     async def handle(self, claim, access, request, stop):
+        access.selection_started = monotonic()
         if not await access.recheck():
             claim.pending = None
             raise Rejected("denied", "permission.expired")
@@ -37,6 +40,7 @@ class TurnController:
                 stop,
                 self.registry.get(request.target),
                 None,
+                source="notice",
             )
         now = self.store.now()
         active = claim.active
@@ -50,6 +54,7 @@ class TurnController:
                 claim.pending = None
                 return DispatchResult("expired", msg.prompt.expired())
             if request.ambient and (claim.pending["kind"] != "files" or claim.pending["actor"] != actor):
+                emit("admission", "ignored", reason="pending_confirmation")
                 return DispatchResult("ignored", accepted=False)
             if claim.pending.get("actor") != actor:
                 return DispatchResult("held", msg.prompt.early())
@@ -89,6 +94,7 @@ class TurnController:
                 and request.operation != "forget"
             ):
                 if request.ambient:
+                    emit("admission", "ignored", reason="waiting_for_member")
                     return DispatchResult("ignored", accepted=False)
                 return DispatchResult("held", msg.prompt.early())
         if request.operation == "pause":
@@ -104,7 +110,7 @@ class TurnController:
             claim.pending = None
             binding = self.registry.get(request.target)
             await check(access, binding, event=request.event)
-            return await self.apply(claim, access, request, stop, Candidate(binding))
+            return await self.apply(claim, access, request, stop, Candidate(binding), source="explicit")
         pending = claim.pending
         if request.choice and (
             not pending
@@ -194,7 +200,7 @@ class TurnController:
                 selected = next((c for c in paused if c.task.id == task_id), None)
                 if not selected:
                     return DispatchResult("expired", msg.prompt.changed())
-        return await self.apply(claim, access, request, stop, selected, confirmed=True)
+        return await self.apply(claim, access, request, stop, selected, confirmed=True, source="confirmation")
 
     async def route(self, claim, access, request, stop, active):
         if access.policy.direct:
@@ -203,7 +209,7 @@ class TurnController:
                 raise Rejected("unavailable", "route.unavailable")
             if active and active.status == "completed":
                 active = None
-            return await self.apply(claim, access, request, stop, Candidate(binding, active))
+            return await self.apply(claim, access, request, stop, Candidate(binding, active), source="direct")
         if active:
             binding = self.registry.get(active.route)
             if active.status != "completed" or not access.policy.shared:
@@ -225,6 +231,7 @@ class TurnController:
     async def classify(self, claim, access, request, stop, active, *, fresh=False):
         bindings = {b.spec.route_id: b async for b in self.routing.eligible(access, request)}
         if not bindings:
+            emit("candidates", "filtered", routes=[], count=0)
             if not request.text:
                 return DispatchResult("incompatible", msg.file.unsupported())
             return DispatchResult("no_match", msg.route.no_match())
@@ -239,6 +246,13 @@ class TurnController:
                 and kinds.intersection(expected(active))
             ):
                 matches.insert(0, Candidate(bindings[active.route], active))
+            if matches:
+                emit(
+                    "candidates",
+                    "attachment",
+                    routes=sorted({c.binding.spec.route_id for c in matches}),
+                    count=len(matches),
+                )
             if len(matches) == 1:
                 return await self.apply(claim, access, request, stop, matches[0])
             if matches:
@@ -262,7 +276,7 @@ class TurnController:
             ]
             if len(same) > 1:
                 return await self.clarify(claim, access, request, same)
-        return await self.apply(claim, access, request, stop, selected, confirmed=fresh)
+        return await self.apply(claim, access, request, stop, selected, confirmed=fresh, source="extension")
 
     async def clarify(self, claim, access, request, candidates):
         if not 2 <= len(candidates) <= 5:
@@ -280,7 +294,7 @@ class TurnController:
         self.prompts.remember(claim, "ambiguity", request, choices=choices)
         return DispatchResult("ambiguous", msg.prompt.choose() + "\n" + "\n".join(labels))
 
-    async def apply(self, claim, access, request, stop, selected, *, confirmed=False):
+    async def apply(self, claim, access, request, stop, selected, *, confirmed=False, source="continuation"):
         task, binding = selected.task, selected.binding
         if access.policy.shared:
             if (
@@ -309,4 +323,6 @@ class TurnController:
             await check(access, binding, task, event=request.event)
             self.prompts.remember(claim, "switch", request, choice=selected.reference)
             return DispatchResult("confirm", msg.prompt.switch(route=binding.spec.route_id))
-        return await self.executor.execute(claim, access, request, stop, binding, task, rerouted=confirmed)
+        return await self.executor.execute(
+            claim, access, request, stop, binding, task, rerouted=confirmed, source=source
+        )

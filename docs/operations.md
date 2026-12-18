@@ -33,6 +33,32 @@
 
 排查时区分 `no_match`（没有适用业务）与 `extension_error`（扩展异常、超时或返回格式错误）。先核对模型和 API 地址，再检查权限和候选。不要在日志中记录凭据、事件正文或附件链接。
 
+## 结构化日志
+
+插件复用 NoneBot 的 Loguru，不安装额外的日志处理器。控制台显示 `key=value`，采集端直接读取 `record["extra"]`，按 `component="strategy-router"` 过滤。每次调度的 `trace_id` 独立，跨并发任务传递；使用 `turn_id` 关联持久化轮次及后台补投，不使用平台原始消息 ID。每条记录包含 `phase` 和 `result`。
+
+| 阶段 | 如何排查 |
+| --- | --- |
+| `received` | `event_type`、`adapter`、`session_type`。未解析会话时为 `unknown`。 |
+| `binding` | `groups` 为基础路由组，`trigger`、`mode`、`conversation` 为生效策略。最终候选还受成员范围及权限限制。 |
+| `admission` | `allowed` 表示已入队或受理取消；拒绝和忽略看 `reason`，例如 `not_addressed`、`no_routes`、`duplicate`。排队后也可能因等待其他成员而让行。 |
+| `permission` | 按 `route` 记录首次业务权限结果及后续变化。重复复核照常执行，不重复输出相同结果。 |
+| `candidates` | `routes` 为去重后的候选路由，`count` 为候选动作数，同一业务可能有多个动作。DEBUG 下 `eligibility` 汇总仅限本地、输入不兼容和权限拒绝的数量。 |
+| `decision` | `route`、`source`、`model`、`duration_ms`。扩展选路含取图及重试；本地决策不调用模型，`model` 为 `null`。 |
+| `handler` | 按 `route` 查看执行结果和 `duration_ms`，包括超时、取消或失败。 |
+| `delivery` | `sent` 为已发送，`delegated` 表示交给宿主发送，`unknown` 表示结果不确定，不应盲目重发。后台补投按 `turn_id` 查找。 |
+| `turn` | 每次 `Router.dispatch()` 的最终状态、`accepted`、`route`、`delivery` 和包含排队的总耗时 `duration_ms`。 |
+| `lifecycle` / `configuration` | 启停耗时、扩展、路由数量、并发上限、图片开关，以及已保存的路由组和绑定变更。 |
+| `input` / `images` | DEBUG 查看是否含文本、附件数量、取图数量、字节数和耗时。 |
+| `queue` / `scheduler` / `lease` | DEBUG 查看本地队列深度及 `wait_ms`。超时看 `step` 区分排队与执行，`lost` 表示租约复核失败。 |
+| `request` | DEBUG 查看 `responses`、`intent`、`association` 的请求耗时及次数。重试看 `status_code`、`delay_ms`；请求完成不代表决策有效。 |
+| `storage` / `task` / `prompt` | DEBUG 查看事务提交耗时；提交后记录任务状态变化、等待输入或清除提示。 |
+| `recovery` | 按 `turn_id` 查重放、补投放弃原因和异常；`review` 表示业务可能已执行，需人工核对。 |
+
+排查慢请求时可临时设置 NoneBot 的 `LOG_LEVEL=DEBUG`，注意宿主与其他插件也可能输出敏感信息。先查 `turn`，再按 `trace_id` 比较等待、决策、执行、提交和投递耗时；嵌套阶段不能直接相加。只有明确未送达才重试，`attempts` 统计本次投递调用的发送次数。
+
+按实际路径记录，不补写未执行的阶段。命令在自动入口直接让行，只记录接收和忽略；直达不会生成模型候选。路由与组名会进入日志，请勿用个人信息或凭据命名。插件的阶段日志不记录正文、附件内容、回复、原始用户 ID、密钥或异常原文；宿主、适配器和业务插件的日志需单独配置。
+
 ## 数据、恢复与投递
 
 **图片外发与事件持久化是独立开关。** `STRATEGY_ROUTER_ENABLE_IMAGES=true` 允许选路扩展接收本轮图片原始字节，可能包含敏感内容和元数据。启用前核对[图片外发范围](integration.md#图片输入与外发范围)，并在适配器侧限制媒体来源和下载大小。

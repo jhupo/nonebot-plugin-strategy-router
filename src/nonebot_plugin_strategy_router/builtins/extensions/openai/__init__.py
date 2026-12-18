@@ -68,13 +68,14 @@ class OpenAIExtension(Extension):
                 delay = exc.response.headers.get("retry-after", "")
                 raise ExtensionError(
                     f"HTTP {exc.status_code}",
+                    status_code=exc.status_code,
                     retryable=exc.status_code in (408, 429, 500, 502, 503, 504),
                     retry_after=float(delay) if delay.isdecimal() else 0.2,
                 ) from None
             except OpenAIError:
                 raise ExtensionError("Responses request failed") from None
 
-        response = await RequestBudget().run(create)
+        response = await RequestBudget().run(create, stage="responses")
         try:
             messages = [item for item in response.output if item.type == "message"]
             if (

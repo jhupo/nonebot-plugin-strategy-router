@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from nonebot.permission import SUPERUSER
 
 from ..matcher import RouteMatches
+from ..runtime.log import emit, received, trace_id
 from ..storage import bindings as storage
 from ..storage.models import RouteBinding
 from .scope import Source, digest, identify
@@ -20,6 +21,7 @@ class Policy:
     direct: bool
     version: str
     history: str
+    groups: tuple[str, ...]
 
     @property
     def shared(self):
@@ -63,16 +65,22 @@ async def _policy(db, source, defaults, rows, subjects):
         [(k, rows[k].revision) for k in subjects if k in rows],
         [(k, v.revision) for k, v in catalog.items()],
     )
-    return Policy(frozenset(allowed), conversation, trigger, direct, version, history)
+    return Policy(frozenset(allowed), conversation, trigger, direct, version, history, names)
 
 
 class Access:
     def __init__(self, bot, event, store):
         self.bot, self.event, self.store = bot, event, store
         self.matches = RouteMatches(bot)
+        self._logged_permissions = {}
 
-    async def authenticate(self, *, event_id=None):
-        self.source = await Source.resolve(self.store.config.strategy_router_tenant, self.bot, self.event)
+    async def authenticate(self, *, event_id=None, log_received=False):
+        self.source = None
+        try:
+            self.source = await Source.resolve(self.store.config.strategy_router_tenant, self.bot, self.event)
+        finally:
+            if log_received:
+                received(self.bot, self.event, self.source.session_type if self.source else "unknown")
         if not self.source:
             return False
         async with self.store.tx() as db:
@@ -106,10 +114,14 @@ class Access:
 
     async def permits(self, binding, event=None):
         spec = binding.spec
-        if spec.route_id not in self.policy.routes or (self.policy.shared and not spec.shareable):
-            return False
-        async with AsyncExitStack() as stack:
-            return await binding.check_perm(self.bot, event if event is not None else self.event, stack, {})
+        allowed = False
+        if spec.route_id in self.policy.routes and (not self.policy.shared or spec.shareable):
+            async with AsyncExitStack() as stack:
+                allowed = await binding.check_perm(self.bot, event if event is not None else self.event, stack, {})
+        if trace_id.get() and self._logged_permissions.get(spec.route_id) != allowed:
+            self._logged_permissions[spec.route_id] = allowed
+            emit("permission", "allowed" if allowed else "denied", route=spec.route_id)
+        return allowed
 
 
 async def save_group(router, source, name, routes, *, mode="auto", expected=None):
@@ -121,6 +133,7 @@ async def save_group(router, source, name, routes, *, mode="auto", expected=None
         raise ValueError("Invalid route selection")
     async with storage.edit(router.store, source.namespace) as db:
         await storage.save_group(db, source.namespace, name, keys, mode, expected)
+    emit("configuration", "group_saved", group=name, mode=mode, count=len(keys))
 
 
 async def bind(
@@ -172,3 +185,4 @@ async def bind(
         if expected is not None and expected != version:
             raise ValueError("Binding or group changed")
         await storage.save_binding(db, proposed)
+    emit("configuration", "binding_saved", groups=names, conversation=conversation, trigger=trigger)

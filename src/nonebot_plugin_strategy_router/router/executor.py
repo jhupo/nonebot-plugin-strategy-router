@@ -1,14 +1,14 @@
 """Invoke the selected local handler and stage its validated result."""
 
 import asyncio
-import time
+from time import monotonic
 from uuid import uuid4
 
-from nonebot import logger
 from nonebot.adapters import Message
 
 from ..errors import Rejected
 from ..i18n import msg
+from ..runtime.log import emit, timed
 from ..storage.models import Task
 from ..storage.tasks import history as history_for
 from ..storage.tasks import scene_window
@@ -64,7 +64,7 @@ class RouteExecutor:
         self.interactions = interactions
         self.prompts = prompts
 
-    async def execute(self, claim, access, request, stop, binding, task, *, rerouted=False):
+    async def execute(self, claim, access, request, stop, binding, task, *, source, rerouted=False):
         await check(access, binding, task, event=request.event)
         spec = binding.spec
         if expired(request.attachments, self.store.now()):
@@ -82,6 +82,15 @@ class RouteExecutor:
             match = local, {}
         else:
             match = await access.matches.get(binding, request)
+        if source != "extension":
+            emit(
+                "decision",
+                "matched" if match is not None else "no_match",
+                source=source,
+                route=spec.route_id if match is not None else None,
+                model=None,
+                duration_ms=round((monotonic() - access.selection_started) * 1000, 2),
+            )
         if match is None:
             raise Rejected("no_match", "route.no_match")
         if (needs := expected(task)) and not set(needs).intersection(a.kind for a in request.attachments):
@@ -131,17 +140,13 @@ class RouteExecutor:
         if not binding.with_context and any(a.previous for a in request.attachments):
             raise Rejected("incompatible", "file.same_message")
         await self.store.verify(claim, route=spec.route_id)
-        start = time.monotonic()
         try:
-            result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
+            with timed("handler", route=spec.route_id) as fields:
+                result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
+                fields["result"] = result.status
         except TimeoutError as exc:
             raise Rejected("timeout", "error.timeout") from exc
         await self.store.verify(claim)
-        logger.info(
-            "strategy-router phase=handler result={} duration_ms={:.1f}",
-            result.status,
-            (time.monotonic() - start) * 1000,
-        )
         await check(access, binding, task, event=request.event)
         if result.status == "out_of_scope":
             if not task or rerouted or access.policy.direct or not access.owns(task) or spec.context_scope == "local":

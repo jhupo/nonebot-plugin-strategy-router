@@ -1,8 +1,6 @@
 import asyncio
-import time
 from dataclasses import replace
 
-from nonebot import logger
 from nonebot.adapters import Bot, Event
 from nonebot.typing import T_State
 from sqlalchemy.exc import SQLAlchemyError
@@ -10,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..errors import ExtensionError, Rejected, StaleTurn
 from ..i18n import msg, t
 from ..runtime.delivery import deliver
+from ..runtime.log import emit, received, timed, trace_dispatch
 from ..runtime.scheduler import Scheduler
 from ..storage.event import encode
 from ..storage.models import Conversation
@@ -50,9 +49,10 @@ class Router:
                 return ()
             return tuple([b.spec for b in access.candidates(self.registry) if await access.permits(b)])
         except Exception as exc:
-            logger.info("strategy-router phase={} result={}", "list_routes", type(exc).__name__)
+            emit("list_routes", "failed", error=type(exc).__name__, level="ERROR")
             return ()
 
+    @trace_dispatch
     async def dispatch(
         self,
         bot,
@@ -69,18 +69,39 @@ class Router:
         state=None,
     ):
         if not self.config.strategy_router_enabled or self.scheduler.closed:
+            received(bot, event)
+            emit("admission", "disabled", reason="closed" if self.scheduler.closed else "disabled")
             return DispatchResult("disabled", accepted=False)
-        started = time.monotonic()
         try:
             access = Access(bot, event, self.store)
-            if not await access.authenticate(event_id=event_id):
-                logger.warning("strategy-router phase={} result={}", "admission", "denied")
+            if not await access.authenticate(event_id=event_id, log_received=True):
+                emit("admission", "denied", reason="invalid_source", level="WARNING")
                 return DispatchResult("denied", accepted=False)
             identity = access.identity
+            policy = access.policy
+            emit(
+                "binding",
+                "resolved",
+                groups=list(policy.groups),
+                trigger=policy.trigger,
+                mode="direct" if policy.direct else "auto",
+                conversation=policy.conversation,
+                turn_id=identity.event_key,
+            )
             ambient = replay.payload.get("ambient", False) if replay else automatic and not event.is_tome()
             if ambient and access.policy.trigger != "all":
+                emit("admission", "ignored", reason="not_addressed")
                 return DispatchResult("ignored", accepted=False)
             request = capture(event, bot=bot, target=route_id, state=state)
+            emit(
+                "input",
+                "captured",
+                level="DEBUG",
+                has_text=bool(request.text),
+                attachments=len(request.attachments),
+                images=len(request.images),
+                notice=bool(request.notice),
+            )
             if ambient:
                 request = replace(request, ambient=True)
             if choice and route_id:
@@ -90,9 +111,11 @@ class Router:
                     request, operation=operation, choice=choice, text=argument if operation else request.text
                 )
             elif not request.notice and not request.text and not request.attachments and not route_id:
+                emit("admission", "empty", reason="empty_input")
                 return DispatchResult("empty", accepted=False)
             if replay:
                 if request.text != replay.payload.get("text"):
+                    emit("admission", "invalid", reason="replay_input_changed")
                     return DispatchResult("invalid")
                 request = replace(request, target=replay.payload["target"])
             if (
@@ -100,13 +123,15 @@ class Router:
                 and not request.target
                 and (not (operation or choice) or not await has_work(self.store, identity.scope, operation))
             ):
+                emit("admission", "ignored", reason="no_routes")
                 return DispatchResult("ignored", accepted=False)
             if request.target and request.target not in access.policy.routes:
+                emit("admission", "denied", reason="target_not_bound")
                 return DispatchResult("denied", accepted=False)
             if replay and (
                 identity.scope != replay.scope or identity.event_key != replay.id or replay.policy != identity.policy
             ):
-                logger.warning("strategy-router phase={} result={}", "admission", "denied")
+                emit("admission", "denied", reason="replay_scope_changed", level="WARNING")
                 return DispatchResult("denied", accepted=False)
             if request.notice:
                 send = False
@@ -137,17 +162,11 @@ class Router:
                         self.controller.prompts.rollback(claim, before)
 
             result = await self.scheduler.run(identity, execute, payload=payload, replay=replay)
-            logger.info(
-                "strategy-router phase=turn result={} route={} duration_ms={:.1f}",
-                result.status,
-                result.route_id,
-                (time.monotonic() - started) * 1000,
-            )
             if result.status == "timeout" and not result.turn_id and result.message and send:
                 return await self.respond(bot, event, result, send)
             return result
         except Rejected as exc:
-            logger.warning("strategy-router phase={} result={}", "admission", exc.status)
+            emit("admission", exc.status, reason=exc.key or exc.status, level="WARNING")
             return await self.respond(
                 bot,
                 event,
@@ -155,10 +174,10 @@ class Router:
                 send and event.get_type() == "message",
             )
         except (TypeError, ValueError):
-            logger.warning("strategy-router phase={} result={}", "admission", "invalid")
+            emit("admission", "invalid", reason="invalid_input", level="WARNING")
             return DispatchResult("invalid")
         except SQLAlchemyError:
-            logger.error("strategy-router phase={} result={}", "failure", "storage")
+            emit("failure", "storage", level="ERROR")
             return await self.respond(
                 bot,
                 event,
@@ -166,7 +185,7 @@ class Router:
                 send and event.get_type() == "message",
             )
         except Exception as exc:
-            logger.error("strategy-router phase={} result={}", "failure", type(exc).__name__)
+            emit("failure", type(exc).__name__, level="ERROR")
             return DispatchResult("unavailable")
 
     async def _execute(self, claim, stop, access, request, payload, send):
@@ -177,16 +196,17 @@ class Router:
         except StaleTurn:
             raise
         except Rejected as exc:
+            emit("execution", exc.status, reason=exc.key, level="WARNING")
             if exc.status in ("denied", "unavailable"):
                 claim.pending = None
             result = DispatchResult(exc.status, t(exc.key))
         except ExtensionError:
-            logger.error("strategy-router phase={} result={}", "failure", "extension_error")
+            emit("failure", "extension_error", level="ERROR")
             result = DispatchResult("extension_error", msg.error.provider())
         except SQLAlchemyError:
             raise
         except Exception as exc:
-            logger.error("strategy-router phase={} result={}", "failure", type(exc.__cause__ or exc).__name__)
+            emit("failure", type(exc.__cause__ or exc).__name__, level="ERROR")
             result = DispatchResult("failed", msg.error.failed())
         if stop.is_set() or asyncio.current_task().cancelling():
             raise StaleTurn
@@ -208,7 +228,27 @@ class Router:
             and result.status in ("confirm", "ambiguous", "clarify")
         ):
             result = replace(result, token=claim.pending["token"])
-        await self.store.commit(claim, result, deliver=send, target=payload)
+        with timed("storage", step="commit", level="DEBUG", turn_id=claim.turn.id) as log:
+            await self.store.commit(claim, result, deliver=send, target=payload)
+            log["result"] = "committed"
+        if claim.task or claim.clear or claim.pause or claim.forget:
+            emit(
+                "task",
+                "committed",
+                turn_id=claim.turn.id,
+                route=result.route_id,
+                status=claim.task.status if claim.task else None,
+                clear=claim.clear,
+                pause=claim.pause,
+                forget=claim.forget,
+            )
+        if claim.pending != pending_before:
+            emit(
+                "prompt",
+                "waiting" if claim.pending else "cleared",
+                turn_id=claim.turn.id,
+                kind=(claim.pending or pending_before)["kind"],
+            )
         self.tasks.interactions.committed(claim)
         self.controller.prompts.committed(claim, pending_before)
         if send and result.message is not None:
@@ -220,17 +260,18 @@ class Router:
                 return await access.bot.send(access.event, message)
 
             status = await deliver(self.store, claim.turn.id, sender, result.message)
-            logger.info("strategy-router phase={} result={}", "delivery", status)
             result = replace(result, delivery=status)
         return result
 
     async def respond(self, bot, event, result, send):
         if send and result.message is not None:
-            try:
-                await bot.send(event, result.message)
-            except Exception:
-                logger.info("strategy-router phase={} result={}", "delivery", "unknown")
-                return replace(result, status="delivery_unknown", delivery="unknown")
+            with timed("delivery", attempts=1) as log:
+                try:
+                    await bot.send(event, result.message)
+                except Exception as exc:
+                    log.update(result="unknown", level="WARNING", error=type(exc).__name__)
+                    return replace(result, status="delivery_unknown", delivery="unknown")
+                log["result"] = "sent"
             return replace(result, delivery="sent")
         return result
 

@@ -2,12 +2,14 @@
 
 import asyncio
 from contextlib import suppress
+from time import monotonic
 
 from ..errors import Rejected, StaleTurn
 from ..i18n import msg
 from ..storage import queue
 from ..storage.store import Claim
 from ..types import DispatchResult
+from .log import emit
 
 
 class Scheduler:
@@ -25,32 +27,38 @@ class Scheduler:
             await asyncio.sleep(min(1, self.store.lease / 3))
             try:
                 await self.store.verify(claim, renew=True)
-            except Exception:
+            except Exception as exc:
+                emit("lease", "lost", level="WARNING", turn_id=claim.turn.id, error=type(exc).__name__)
                 stop.set()
                 worker.cancel()
                 return
 
     def interrupt(self, scope, epoch):
-        for (owner, generation), (_, worker, stop) in list(self.running.items()):
+        for (owner, generation), (claim, worker, stop) in list(self.running.items()):
             if owner == scope and generation < epoch:
+                emit("queue", "interrupted", turn_id=claim.turn.id)
                 stop.set()
                 worker.cancel()
 
     async def run(self, identity, execute, *, payload=None, replay=None):
         if self.closed or len(self.waiters) >= 9 * self.config.strategy_router_concurrency:
+            emit("queue", "closed" if self.closed else "full", level="WARNING", outstanding=len(self.waiters))
             raise Rejected("busy", "error.busy")
+        started = monotonic()
         caller = asyncio.current_task()
         self.waiters.add(caller)
         claim = turn = key = None
         held = False
         try:
             turn = replay or await queue.admit(self.store, identity, payload=payload)
+            emit("admission", "allowed", turn_id=turn.id, replay=replay is not None)
             key = (turn.scope, turn.epoch)
             local_queue = self.queues.setdefault(key, {})
             if turn.seq in local_queue:
                 key = None
                 raise StaleTurn
             ready = local_queue[turn.seq] = asyncio.Event()
+            emit("queue", "waiting", level="DEBUG", turn_id=turn.id, depth=len(local_queue), running=len(self.running))
             async with asyncio.timeout(self.config.strategy_router_queue_timeout_seconds):
                 while not claim:
                     if self.closed:
@@ -78,6 +86,7 @@ class Scheduler:
                         held = False
                         self.slots.release()
                         await asyncio.sleep(0.04)
+            emit("queue", "acquired", level="DEBUG", turn_id=turn.id, wait_ms=round((monotonic() - started) * 1000, 2))
             stop = asyncio.Event()
             worker = asyncio.create_task(execute(claim, stop))
             beat = asyncio.create_task(self._heartbeat(claim, worker, stop))
@@ -96,10 +105,18 @@ class Scheduler:
                     await beat
                 self.running.pop(key, None)
         except StaleTurn:
+            emit("queue", "stale", turn_id=turn.id if turn else None)
             return DispatchResult("cancelled")
         except TimeoutError:
             if turn and not await self.store.valid_epoch(turn):
                 return DispatchResult("cancelled")
+            emit(
+                "scheduler",
+                "timeout",
+                level="WARNING",
+                step="execution" if claim else "queue",
+                turn_id=turn.id if turn else None,
+            )
             return DispatchResult(
                 "timeout",
                 msg.error.timeout() if not claim or not claim.committed else None,

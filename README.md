@@ -2,7 +2,7 @@
 
 把发给机器人的自然语言和附件交给有权限的业务 Matcher。模型只在本轮候选中选一个动作，不生成业务回复，也不执行工具。支持 OpenAI Responses、Jev 和本地扩展。
 
-**v0.4.0** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
+**v0.4.1** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
 
 ## 在现有 NoneBot2 项目中使用
 

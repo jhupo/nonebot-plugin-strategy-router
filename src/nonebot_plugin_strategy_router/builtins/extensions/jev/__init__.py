@@ -58,6 +58,7 @@ class JevExtension(Extension):
             delay = exc.headers.get("retry-after", "")
             raise ExtensionError(
                 f"HTTP {exc.status}",
+                status_code=exc.status,
                 retryable=exc.status in (408, 429, 500, 502, 503, 504),
                 retry_after=float(delay) if delay.isdecimal() else 0.2,
             ) from None
@@ -81,7 +82,7 @@ class JevExtension(Extension):
         if new:
             groups = {f"g{i}": g for i, g in enumerate(sorted(new), 1)}
             skills = {key: {"description": new[g][1].description} for key, g in groups.items()}
-            intent = await self._score(budget, current, skills)
+            intent = await self._score(budget, current, skills, stage="intent")
             if intent.key:
                 group = groups[intent.key]
             if not linked:
@@ -109,9 +110,9 @@ class JevExtension(Extension):
             if any(v.action == "continue" for v in linked.values())
             else current
         )
-        return await self._score(budget, state, {k: v.model_dump() for k, v in linked.items()})
+        return await self._score(budget, state, {k: v.model_dump() for k, v in linked.items()}, stage="association")
 
-    async def _score(self, budget, state, options):
+    async def _score(self, budget, state, options, *, stage):
         questions = {"fits": Noul(instructions=self.prompt + "\n\nDoes at least one option apply to this request?")}
         if len(options) > 1:
             questions["route"] = Choice(
@@ -124,7 +125,7 @@ class JevExtension(Extension):
             headers = {"TypeSafe-Danger-Zone-Images": "true"}
         else:
             payload = json.dumps(payload, ensure_ascii=False)
-        result = await budget.run(lambda: self.post(payload, questions, headers))
+        result = await budget.run(lambda: self.post(payload, questions, headers), stage=stage)
         try:
             fits = result.nouls["fits"].noul
             if result.answers.keys() != questions.keys() or not 0 <= fits <= 1:

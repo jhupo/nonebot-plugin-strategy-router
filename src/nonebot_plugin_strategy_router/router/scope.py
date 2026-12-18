@@ -31,6 +31,7 @@ class Source:
     actor: str
     private: bool
     thread: str
+    session_type: str
 
     @classmethod
     async def resolve(cls, tenant, bot, event):
@@ -55,6 +56,7 @@ class Source:
             digest("user", str(session.user.id)),
             scene.is_private,
             digest(key, thread, event.get_type()),
+            scene.type.name.lower(),
         )
 
     @property

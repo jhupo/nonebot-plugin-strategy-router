@@ -2,6 +2,7 @@
 
 from sqlalchemy import select, update
 
+from ..runtime.log import emit
 from .models import Conversation, Outbox, Turn
 from .outbox import has_earlier_reply
 from .store import PENDING
@@ -76,6 +77,7 @@ async def replayable(store, turn):
         else:
             # claim(replay=True) acquires the new lease atomically after restoration.
             return True
+    emit("recovery", current.status, level="WARNING", turn_id=turn.id, previous=turn.status)
     return False
 
 
