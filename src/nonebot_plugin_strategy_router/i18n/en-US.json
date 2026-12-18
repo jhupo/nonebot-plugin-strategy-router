@@ -44,6 +44,7 @@
     },
     "file": {
       "expired": "The attachment has expired. Upload it again.",
+      "image": "Unable to read the image. Please resend it as PNG or JPEG.",
       "resend": "Resend the file and its purpose together.",
       "missing": "Please provide the required attachment.",
       "incompatible": "This route does not support the attachment.",

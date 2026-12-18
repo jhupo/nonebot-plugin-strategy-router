@@ -6,7 +6,7 @@ from nonebot.adapters import Bot, Event
 from nonebot.consts import PREFIX_KEY
 from nonebot.rule import TrieRule
 from nonebot.typing import T_State
-from nonebot_plugin_alconna.uniseg import At, Reply, SerializeFailed, UniMessage, Voice
+from nonebot_plugin_alconna.uniseg import At, Image, Reply, SerializeFailed, UniMessage, Voice
 
 from ..matcher import RouteMatcher
 from ..storage.models import Task
@@ -19,6 +19,7 @@ class Input:
     event: Event
     text: str
     attachments: tuple[Attachment, ...]
+    images: tuple[Image | None, ...] = field(default=(), repr=False)
     operation: str = ""
     choice: tuple[str, str | int] | None = None
     target: str | None = None
@@ -42,12 +43,13 @@ def capture(event, *, bot, target=None, state=None):
         raise ValueError("Unsupported event")
     message = event.get_message()
     text = event.get_plaintext().strip()
-    refs = inspect_segments(message, bot)
-    return Input(event, text, refs, target=target, state=state)
+    refs, images = inspect_segments(message, bot)
+    return Input(event, text, refs, images=images, target=target, state=state)
 
 
 def inspect_segments(message, bot):
     refs = []
+    images = []
     for index, segment in enumerate(message):
         if segment.is_text():
             continue
@@ -58,14 +60,18 @@ def inspect_segments(message, bot):
             view = ()
         if not view:
             refs.append(Attachment(index, segment.type, segment))
+            if segment.type == "image":
+                images.append(None)
         for item in view:
             if isinstance(item, (At, Reply)):
                 continue
             kind = "audio" if isinstance(item, Voice) else item.type
             if kind in ("other", "text"):
                 kind = segment.type
+            if kind == "image":
+                images.append(item if isinstance(item, Image) else None)
             refs.append(Attachment(index, kind, segment))
-    return tuple(refs)
+    return tuple(refs), tuple(images)
 
 
 def expired(refs, now):

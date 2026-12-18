@@ -1,5 +1,11 @@
 # 更新记录
 
+## [0.4.0] - 2026-12-18
+
+- 新增默认关闭的 `STRATEGY_ROUTER_ENABLE_IMAGES`。OpenAI 和 Jev 可根据纯图、多图及图文选路，业务仍接收原始消息。
+- 支持 PNG 和 JPEG，每次选路最多 4 张、合计 10 MiB。直达与明确补件不额外上传；取图后复核权限。
+- 第三方扩展通过 `supports_images = True` 声明支持图片，从 `request.images` 读取本轮数据。启用前请阅读[图片输入与外发范围](docs/integration.md#图片输入与外发范围)。
+
 ## [0.3.0] - 2026-12-17
 
 - 破坏性变更：统一使用 `on_route()`，支持业务 `timeout`；`RouteResult.message` 替代 `display_text`，`DispatchResult` 替代 `TurnResult`。移除业务校验及结果透传字段，见[迁移说明](docs/operations.md)。

@@ -5,6 +5,7 @@ from nonebot import get_plugin_config
 from typesafe_sdk import (
     AsyncTypeSafeClient,
     Choice,
+    Image,
     Noul,
     RetryPolicy,
     TypeSafeAPIConnectionError,
@@ -22,6 +23,8 @@ from .config import Config
 
 
 class JevExtension(Extension):
+    supports_images = True
+
     def __init__(self, config=None, *, transport=None):
         config = config or plugin_config
         if config.strategy_router_extension not in ("@jev", __package__, f"{__package__}:{type(self).__name__}"):
@@ -48,9 +51,9 @@ class JevExtension(Extension):
             retry=RetryPolicy(max_retries=0),
         )
 
-    async def post(self, state, questions):
+    async def post(self, state, questions, headers):
         try:
-            return await self.client.system_one(state=state, questions=questions)
+            return await self.client.system_one(state=state, questions=questions, extra_headers=headers)
         except TypeSafeAPIError as exc:
             delay = exc.headers.get("retry-after", "")
             raise ExtensionError(
@@ -73,6 +76,8 @@ class JevExtension(Extension):
         budget = RequestBudget()
         group = None
         current = {"text": request.state.text, "attachments": request.state.attachments}
+        if request.images:
+            current["images"] = [Image(data) for _, data in request.images]
         if new:
             groups = {f"g{i}": g for i, g in enumerate(sorted(new), 1)}
             skills = {key: {"description": new[g][1].description} for key, g in groups.items()}
@@ -100,7 +105,7 @@ class JevExtension(Extension):
                     k, v = new[groups[key]]
                     linked[k] = v
         state = (
-            request.state.model_dump(exclude={"history"})
+            request.state.model_dump(exclude={"history"}) | current
             if any(v.action == "continue" for v in linked.values())
             else current
         )
@@ -113,8 +118,13 @@ class JevExtension(Extension):
                 instructions=self.prompt + "\n\nWhich option best matches this request?",
                 criteria={k: json.dumps(v, ensure_ascii=False) for k, v in options.items()},
             )
-        payload = json.dumps({"state": state, "candidates": options}, ensure_ascii=False)
-        result = await budget.run(lambda: self.post(payload, questions))
+        payload = {"state": state, "candidates": options}
+        headers = None
+        if "images" in state:
+            headers = {"TypeSafe-Danger-Zone-Images": "true"}
+        else:
+            payload = json.dumps(payload, ensure_ascii=False)
+        result = await budget.run(lambda: self.post(payload, questions, headers))
         try:
             fits = result.nouls["fits"].noul
             if result.answers.keys() != questions.keys() or not 0 <= fits <= 1:

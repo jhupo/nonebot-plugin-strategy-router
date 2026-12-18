@@ -53,6 +53,7 @@ class StrategyRouterTask:
 class StrategyRouterFile:
     expired: LangItem = LangItem("strategy_router", "file.expired")
     resend: LangItem = LangItem("strategy_router", "file.resend")
+    image: LangItem = LangItem("strategy_router", "file.image")
     missing: LangItem = LangItem("strategy_router", "file.missing")
     incompatible: LangItem = LangItem("strategy_router", "file.incompatible")
     unsupported: LangItem = LangItem("strategy_router", "file.unsupported")

@@ -220,6 +220,11 @@
               "description": "value of lang item type 'resend'",
               "type": "string"
             },
+            "image": {
+              "title": "image",
+              "description": "value of lang item type 'image'",
+              "type": "string"
+            },
             "missing": {
               "title": "missing",
               "description": "value of lang item type 'missing'",

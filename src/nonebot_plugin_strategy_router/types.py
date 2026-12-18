@@ -42,9 +42,10 @@ class RouteCandidate(_FrozenModel):
 
 
 class RouteRequest(_FrozenModel):
-    """The complete JSON input shared by the two built-in providers."""
+    """Images are ordered (MIME type, bytes) pairs, never part of the JSON projection."""
 
     state: RouteState
+    images: tuple[tuple[str, bytes], ...] = Field(default=(), exclude=True, repr=False)
     candidates: Mapping[str, RouteCandidate] = Field(min_length=1, max_length=32)
 
 

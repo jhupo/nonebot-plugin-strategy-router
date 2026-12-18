@@ -1,3 +1,5 @@
+from base64 import b64encode
+
 import httpx
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError
 
@@ -9,6 +11,8 @@ from .. import RequestBudget, instructions
 
 
 class OpenAIExtension(Extension):
+    supports_images = True
+
     def __init__(self, config=None, *, transport=None):
         cfg = config or plugin_config
         if cfg.strategy_router_extension not in ("@openai", __package__, f"{__package__}:{type(self).__name__}"):
@@ -39,12 +43,20 @@ class OpenAIExtension(Extension):
         fmt = {"type": "json_schema", "name": "route_decision", "strict": True, "schema": schema}
         extra = {"reasoning": {"effort": self.effort}} if self.effort else {}
 
+        payload = request.model_dump_json()
+        if request.images:
+            content = [{"type": "input_text", "text": payload}]
+            for mime, data in request.images:
+                url = f"data:{mime};base64,{b64encode(data).decode('ascii')}"
+                content.append({"type": "input_image", "image_url": url, "detail": "auto"})
+            payload = [{"role": "user", "content": content}]
+
         async def create():
             try:
                 return await self.client.responses.create(
                     model=self.model,
                     instructions=self.prompt,
-                    input=request.model_dump_json(),
+                    input=payload,
                     text={"format": fmt},
                     store=False,
                     stream=False,

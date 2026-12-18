@@ -220,12 +220,17 @@ class TurnController:
                     return DispatchResult("incompatible", msg.file.incompatible())
                 self.prompts.remember(claim, "files", request)
                 return DispatchResult("clarify", msg.file.clarify())
-        if not request.text:
-            bindings = {b.spec.route_id: b async for b in self.routing.eligible(access, request)}
-            if not bindings:
+        return await self.classify(claim, access, request, stop, active)
+
+    async def classify(self, claim, access, request, stop, active, *, fresh=False):
+        bindings = {b.spec.route_id: b async for b in self.routing.eligible(access, request)}
+        if not bindings:
+            if not request.text:
                 return DispatchResult("incompatible", msg.file.unsupported())
+            return DispatchResult("no_match", msg.route.no_match())
+        paused = await self.routing.resumable(claim, bindings) if not fresh and claim.turn.seq > 1 else []
+        if not request.text and not fresh:
             kinds = {a.kind for a in request.attachments}
-            paused = await self.routing.resumable(claim, bindings)
             matches = [c for c in paused if kinds.intersection(expected(c.task))]
             if (
                 active
@@ -238,12 +243,10 @@ class TurnController:
                 return await self.apply(claim, access, request, stop, matches[0])
             if matches:
                 return await self.clarify(claim, access, request, matches)
-            self.prompts.remember(claim, "files", request)
-            return DispatchResult("clarify", msg.file.clarify())
-        return await self.classify(claim, access, request, stop, active)
-
-    async def classify(self, claim, access, request, stop, active, *, fresh=False):
-        decision, candidates = await self.routing.resolve(claim, access, request, active, fresh=fresh)
+            if not self.routing.uses_images(request):
+                self.prompts.remember(claim, "files", request)
+                return DispatchResult("clarify", msg.file.clarify())
+        decision, candidates = await self.routing.resolve(claim, access, request, active, bindings, paused)
         if decision.status == "no_match":
             return DispatchResult("no_match", msg.route.no_match())
         if decision.status == "ambiguous":

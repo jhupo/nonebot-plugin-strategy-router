@@ -27,6 +27,7 @@ class Config(BaseModel):
     strategy_router_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
     strategy_router_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
+    strategy_router_enable_images: bool = False
     strategy_router_trust_env: bool = False
     strategy_router_builtin_plugins: list[Literal["message", "help", "manage"]] = Field(
         default_factory=lambda: ["message"]
@@ -52,6 +53,8 @@ class Config(BaseModel):
             self.strategy_router_model,
         ]
         parts.append(self.strategy_router_reasoning_effort)
+        if self.strategy_router_enable_images:
+            parts.append("images")
         return sha256(repr(parts).encode()).hexdigest()
 
     @field_validator("strategy_router_baseurl")

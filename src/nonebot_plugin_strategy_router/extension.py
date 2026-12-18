@@ -10,6 +10,8 @@ before_request = ContextVar("before_request", default=None)
 
 
 class Extension(ABC):
+    supports_images = False
+
     @abstractmethod
     async def select(self, request: RouteRequest) -> RouteDecision: ...
 

@@ -23,6 +23,20 @@
 
 `direct` 固定业务，不固定任务。未完成时续接，完成后重新检查 `rule` 并创建新任务。`auto` 可把有权访问的已完成任务作为追问候选。其他成员未命中不会清掉原任务。
 
+## 图片输入与外发范围
+
+`STRATEGY_ROUTER_ENABLE_IMAGES` 默认关闭。关闭时只发送附件种类和已有的文本投影；无明确用途的纯图片会询问用途。开启后，选用支持视觉输入的模型，并将业务加入当前场景的路由组：
+
+```python
+invoice = on_route("invoice", "Extract invoice details", accepts={"text", "image"})
+```
+
+- 纯图、新消息中的多图、图文可以直接分类。`accepts={"image"}` 只接受无正文的图片。业务仍从原生 `EventMessage()` 取得消息，路由不生成识别结果。
+- `direct`、显式目标、已明确续接的等待不需要模型。纯附件匹配多个待补任务时先询问用户。权限和规则过滤后没有候选，不读取图片。
+- 只读取本次待分类消息中的图片，不补传历史图片、其他文件或引用消息中的图片。开启群 `--trigger all` 后，未寻址消息的图片也可能被发送。启用前确认成员知情，并仅使用可信适配器及媒体来源。
+- 通过 Alconna `image_fetch` 获取图片。仅接受 PNG/JPEG 文件头，每次选路最多 4 张、原始数据合计 10 MiB；大小在适配器返回数据后检查。无法读取或格式不支持时提示重发，超限拒绝，不静默丢图。获取和选路共用扩展超时。平台链接过期后可能需要重新发送。
+- 自定义 `Extension` 默认仅接收文本投影。声明 `supports_images = True` 后，开关开启时可通过 `request.images` 按顺序读取 `(mime_type, bytes)`，该字段不随 `model_dump()`、JSON 或 `repr` 输出。Jev 在确需第二阶段时会再次提交本轮图片，第一阶段仍不带历史。切换图片开关后不会跨配置回放旧请求。
+
 ## 原生多轮交互
 
 在业务模块中先 `require("nonebot_plugin_strategy_router")`。业务可传 NoneBot `permission=`，例如 `SUPERUSER` 或自定义权限。注册后还要将 `demo.review` 加入已绑定组：
@@ -52,7 +66,7 @@ async def document(event: Annotated[Event, Received("document")]):
     await report.finish(event.get_message())
 ```
 
-`receive()` 接收下一条符合条件的事件，不验证文件内容。业务需自行检查载荷。`EventMessage()` 注入适配器原生消息，`Event` 保留原始事件；可选 `RouteContext` 提供 `text`、`attachments`、`task_id` 和 `history`。附件视图保留原段及索引，不下载文件。先发文件后补说明的场景，通过 `ctx.attachments` 读取 `previous=True` 的段，不向新消息拼接旧文件。
+`receive()` 接收下一条符合条件的事件，不验证文件内容。业务需自行检查载荷。`EventMessage()` 注入适配器原生消息，`Event` 保留原始事件；可选 `RouteContext` 提供 `text`、`attachments`、`task_id` 和 `history`。附件视图保留原段及索引，构造视图时不下载文件。先发文件后补说明的场景，通过 `ctx.attachments` 读取 `previous=True` 的段，不向新消息拼接旧文件。
 
 - 业务统一用 `on_route()` 注册。`accepts` 只筛选消息段种类，文件格式、大小和业务数据由 Handler 校验。`timeout=60` 以秒为单位，限制业务执行和依赖清理，不延长整轮预算。
 - 普通业务可以直接 `await route.finish(message)`。需要等待附件时可返回 `RouteResult(message="Please upload a file.", status="need_input", missing=("file",))`。宿主 `dispatch()` 返回 `DispatchResult`，用 `accepted` 判断是否接管事件。

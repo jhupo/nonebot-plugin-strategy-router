@@ -2,6 +2,7 @@ import asyncio
 import time
 
 from nonebot import logger
+from nonebot_plugin_alconna.uniseg import image_fetch
 
 from ..config import TASK_TTL
 from ..errors import ExtensionError, Rejected, StaleTurn
@@ -20,6 +21,33 @@ def compatible(binding, request):
     return (not request.text or "text" in spec.accepts) and all(a.kind in spec.accepts for a in request.attachments)
 
 
+async def fetch_images(request, bot):
+    if len(request.images) > 4:
+        raise Rejected("too_large", "error.too_large")
+    images = []
+    remaining = 10 * 1024 * 1024
+    for image in request.images:
+        if image is None or (image.path and not image.raw):
+            raise Rejected("incompatible", "file.image")
+        try:
+            data = await image_fetch(request.event, bot, request.state, image)
+        except Exception:
+            raise Rejected("incompatible", "file.image") from None
+        if not data:
+            raise Rejected("incompatible", "file.image")
+        remaining -= len(data)
+        if remaining < 0:
+            raise Rejected("too_large", "error.too_large")
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        else:
+            raise Rejected("incompatible", "file.image")
+        images.append((mime, data))
+    return tuple(images)
+
+
 class RouteSelector:
     def __init__(self, registry, extension, store, interactions):
         self.interactions = interactions
@@ -29,6 +57,9 @@ class RouteSelector:
         self.config = store.config
 
         self.capacity = asyncio.Semaphore(min(8, self.config.strategy_router_concurrency))
+
+    def uses_images(self, request):
+        return self.config.strategy_router_enable_images and self.extension.supports_images and bool(request.images)
 
     async def eligible(self, access, request):
         for binding in access.candidates(self.registry):
@@ -70,10 +101,7 @@ class RouteSelector:
                 break
         return found
 
-    async def resolve(self, claim, access, request, active, *, fresh=False):
-        bindings = {b.spec.route_id: b async for b in self.eligible(access, request)}
-        if not bindings:
-            return RouteDecision.no_match(), {}
+    async def resolve(self, claim, access, request, active, bindings, paused):
         restricted = active and active.status != "completed" and not access.owns(active)
         current = None
         available = []
@@ -83,8 +111,8 @@ class RouteSelector:
                 available.append(current)
             if not restricted and await access.matches.get(binding, request):
                 available.append(Candidate(binding))
-        if not restricted and not fresh and claim.turn.seq > 1:
-            available.extend(await self.resumable(claim, bindings))
+        if not restricted:
+            available.extend(paused)
         if not available:
             return RouteDecision.no_match(), {}
         if len(available) > 32 or len(request.text) > 4096 or len(request.attachments) > 32:
@@ -102,7 +130,7 @@ class RouteSelector:
         try:
             async with asyncio.timeout(self.config.strategy_router_extension_timeout_seconds) as budget:
                 context_routes = {c.binding for c in available}
-                result = await self._classify(claim, state, options, access, request.event, context_routes)
+                result = await self._classify(claim, state, options, access, request, context_routes)
             if budget.expired():
                 raise TimeoutError
         except TimeoutError:
@@ -124,20 +152,24 @@ class RouteSelector:
         )
         return result, candidates
 
-    async def _classify(self, claim, state, options, access, event, context_routes):
+    async def _classify(self, claim, state, options, access, request, context_routes):
         async def verify():
             await self.store.verify(claim)
             if not await access.recheck():
                 raise Rejected("denied", "permission.expired")
             for route in context_routes:
-                if not await access.permits(route, event):
+                if not await access.permits(route, request.event):
                     raise Rejected("denied", "route.denied")
 
         async with self.capacity:
             await verify()
+            images = ()
+            if self.uses_images(request):
+                images = await fetch_images(request, access.bot)
+                await verify()
             token = before_request.set(verify)
             try:
-                return await self.extension.select(RouteRequest(state=state, candidates=options))
+                return await self.extension.select(RouteRequest(state=state, candidates=options, images=images))
             except (ExtensionError, Rejected, StaleTurn):
                 raise
             except Exception as exc:
