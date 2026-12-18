@@ -10,7 +10,7 @@ from nonebot.rule import TrieRule, command
 from nonebot_plugin_strategy_router import RouteContext, RouteResult, lifecycle
 
 
-async def test_framework_gateways(make, event, bot, monkeypatch):
+async def test_framework_gateways(make, event, group, bot, monkeypatch):
     seen = []
 
     async def handler(msg: Annotated[Message, EventMessage()]):
@@ -28,10 +28,12 @@ async def test_framework_gateways(make, event, bot, monkeypatch):
     assert len(seen) == 1 and bot.send.await_count == 2
     await handle_event(bot, event("Hangzhouweather"))
     assert len(seen) == 2 and bot.send.await_count == 3
-    ignored = event("not directed")
-    ignored.to_me = False
-    await handle_event(bot, ignored)
-    assert len(seen) == 2
+    await handle_event(bot, group("not directed", directed=False))
+    assert len(seen) == 2 and bot.send.await_count == 3
+    private = event("private without mention")
+    private.to_me = False
+    await handle_event(bot, private)
+    assert len(seen) == 3 and seen[-1] is private.message and bot.send.await_count == 4
 
 
 async def test_notice(make, event, bot):
