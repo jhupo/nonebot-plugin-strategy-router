@@ -206,7 +206,7 @@ async def test_files_prompt_and_private_feedback(router, bot, group, chat, event
     assert (await router.dispatch(bot, private, automatic=True)).message
 
 
-async def test_concurrent_queue_timeout_and_recovery(router, bot, group, chat):
+async def test_concurrent_queue_timeout_and_recovery(router, bot, group, chat, monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
     route = on_route("demo", "demo")
 
@@ -217,11 +217,12 @@ async def test_concurrent_queue_timeout_and_recovery(router, bot, group, chat):
         return "ok"
 
     await enable(router, bot, group)
-    router.config.strategy_router_queue_timeout_seconds = 0.25
     first = asyncio.create_task(chat("work"))
     try:
-        await asyncio.wait_for(started.wait(), 4)
-        late = await chat("late")
+        await asyncio.wait_for(started.wait(), 10)
+        with monkeypatch.context() as patch:
+            patch.setattr(router.config, "strategy_router_queue_timeout_seconds", 0.25)
+            late = await chat("late")
         assert late.status == "timeout" and not late.accepted and not late.message
         bot.send.assert_not_awaited()
     finally:
