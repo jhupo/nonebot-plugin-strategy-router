@@ -247,7 +247,7 @@ class Router:
                 "prompt",
                 "waiting" if claim.pending else "cleared",
                 turn_id=claim.turn.id,
-                kind=(claim.pending or pending_before)["kind"],
+                kind=(claim.pending or pending_before).get("kind", "expired"),
             )
         self.tasks.interactions.committed(claim)
         self.controller.prompts.committed(claim, pending_before)
