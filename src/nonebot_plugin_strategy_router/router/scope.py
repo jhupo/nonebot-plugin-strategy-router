@@ -34,7 +34,7 @@ class Source:
     session_type: str
 
     @classmethod
-    async def resolve(cls, tenant, bot, event):
+    async def resolve(cls, tenant, bot, event, *, kind=None):
         session = await get_session(bot, event)
         if (
             not session
@@ -55,7 +55,7 @@ class Source:
             key,
             digest("user", str(session.user.id)),
             scene.is_private,
-            digest(key, thread, event.get_type()),
+            digest(key, thread, kind or event.get_type()),
             scene.type.name.lower(),
         )
 
@@ -66,15 +66,19 @@ class Source:
         return (self.scene, self.actor, digest(self.scene, self.actor))
 
 
+def message_id(bot, event):
+    try:
+        return get_message_id(event.model_copy(), bot)
+    except (SerializeFailed, NotImplementedError, AttributeError, TypeError, ValueError):
+        return getattr(event, "message_id", None)
+
+
 def identify(bot, event, source, policy, admin, explicit_id=None):
     kind = event.get_type()
     scope = digest("task", policy.history, None if policy.shared else source.actor)
     eid = explicit_id if explicit_id is not None else getattr(event, "event_id", None)
     if kind == "message" and eid is None:
-        try:
-            eid = get_message_id(event.model_copy(), bot)
-        except (SerializeFailed, NotImplementedError, AttributeError, TypeError, ValueError):
-            eid = getattr(event, "message_id", None)
+        eid = message_id(bot, event)
     stable = eid is not None and str(eid).strip() != ""
     if not stable and kind == "notice":
         raise ValueError("Notice requires stable event id")

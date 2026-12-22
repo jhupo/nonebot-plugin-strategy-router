@@ -2,10 +2,9 @@
 
 from contextlib import AsyncExitStack
 
-from nonebot.adapters import MessageSegment, MessageTemplate
 from nonebot.dependencies import Dependent, Param
-from nonebot.exception import FinishedException, PausedException, RejectedException, SkippedException
-from nonebot.matcher import Matcher, current_handler, current_matcher
+from nonebot.exception import FinishedException, PausedException, RejectedException
+from nonebot.matcher import Matcher, current_handler
 from nonebot.params import DependParam
 from nonebot.utils import is_coroutine_callable
 
@@ -31,25 +30,8 @@ def _uses_context(dependent: Dependent) -> bool:
     )
 
 
-class _RouteHandler(Dependent):
-    async def __call__(self, **kwargs):
-        matcher = kwargs["matcher"]
-        previous = matcher.result
-        try:
-            result = await super().__call__(**kwargs)
-        except* SkippedException:
-            # Only discard a reply staged by this handler or its dependencies.
-            matcher.result = previous
-            raise
-        matcher.handled = True
-        if result is not None:
-            # A returned business result terminates the chain just like finish().
-            matcher._stage(result)
-            raise FinishedException
-
-
 class RouteMatcher(Matcher):
-    """A task-local handler chain. It never owns a global conversation listener."""
+    """A one-shot route-local handler chain. Business replies use native NoneBot send/finish."""
 
     spec: RouteSpec
     context: RouteContext
@@ -68,61 +50,31 @@ class RouteMatcher(Matcher):
             raise ValueError(f"Duplicate handler: {cls.spec.route_id}")
         if not is_coroutine_callable(handler):
             raise TypeError("Route handlers must be async")
-        parsed = _RouteHandler.parse(call=handler, parameterless=parameterless, allow_types=cls.HANDLER_PARAM_TYPES)
+        parsed = Dependent.parse(call=handler, parameterless=parameterless, allow_types=cls.HANDLER_PARAM_TYPES)
         cls.with_context |= _uses_context(parsed)
         cls.handlers.append(parsed)
         return parsed
 
-    def _stage(self, result):
-        if self.result is not None:
-            raise RuntimeError("Only one managed reply is supported per turn")
-        self.result = result
-
-    @classmethod
-    async def send(cls, message, **kwargs):
-        """Defer delivery until after authorization, cancellation and commit checks."""
-        matcher = current_matcher.get()
-        if not isinstance(matcher, cls) or kwargs:
-            raise TypeError("Expected an active route and a reply without adapter options")
-        if isinstance(message, MessageTemplate):
-            message = message.format(**matcher.state)
-        if isinstance(message, MessageSegment):
-            message = message.get_message_class()(message)
-        matcher._stage(message)
-
     async def execute(self, bot, event, context, stack, cache):
         self.context = context
-        self.result = None
-        self.handled = False
-        self.waiting = False
-        # Stacked native decorators may rebuild a standard Dependent.
-        self.remain_handlers = [
-            h if isinstance(h, _RouteHandler) else _RouteHandler(h.call, h.params, h.parameterless)
-            for h in self.remain_handlers
-        ]
         token = current_handler.set(None)
         try:
             await self.simple_run(bot, event, {}, stack=stack, dependency_cache=cache)
-        except* RejectedException:
-            await self.resolve_reject()
-            self.handled = self.waiting = True
-        except* PausedException:
-            self.handled = True
-            self.waiting = bool(self.remain_handlers)
+        except* (PausedException, RejectedException) as exc:
+            raise RuntimeError("In-process continuation (got/receive/pause/reject) is not supported") from exc
         except* FinishedException:
-            self.handled = True
+            pass
         finally:
             current_handler.reset(token)
-        return self.result
 
 
 class RouteMatches:
-    """A single dispatch owns the candidates, their state, and dependency lifetimes."""
+    """A single dispatch owns per-candidate dependency stacks until the winner is handed off."""
 
     def __init__(self, bot):
         self.bot = bot
-        self.stack = AsyncExitStack()
-        self.matches = {}
+        self.matches: dict[tuple[type[RouteMatcher], int], tuple[RouteMatcher, dict] | None] = {}
+        self.stacks: dict[tuple[type[RouteMatcher], int], AsyncExitStack] = {}
 
     async def get(self, binding, request):
         key = (binding, id(request.event))
@@ -131,7 +83,39 @@ class RouteMatches:
             local = binding()
             local.state.update(request.state)
             cache = {}
-            with local.ensure_context(self.bot, request.event):
-                matched = await binding.check_rule(self.bot, request.event, local.state, self.stack, cache)
-            self.matches[key] = (local, cache) if matched else None
+            stack = AsyncExitStack()
+            try:
+                with local.ensure_context(self.bot, request.event):
+                    matched = await binding.check_rule(self.bot, request.event, local.state, stack, cache)
+            except BaseException:
+                await stack.aclose()
+                raise
+            if matched:
+                self.stacks[key] = stack
+                self.matches[key] = (local, cache)
+            else:
+                await stack.aclose()
+                self.matches[key] = None
         return self.matches[key]
+
+    def take_stack(self, binding, event) -> AsyncExitStack:
+        return self.stacks.pop((binding, id(event)))
+
+    async def aclose(self) -> None:
+        stacks = list(self.stacks.values())
+        self.stacks.clear()
+        error: BaseException | None = None
+        for stack in reversed(stacks):
+            try:
+                await stack.aclose()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.aclose()

@@ -18,17 +18,16 @@ def cases():
         options = {}
         for label in group["options"]:
             skill, action = label.split(":")
-            notes = {}
             if action == "resume":
-                notes = dict(
-                    summary="Q4 sales analysis",
-                    question="Upload your sales workbook",
-                    expected=("file",),
-                    waiting_input=True,
-                )
-            options[label] = RouteCandidate(group=skill, description=SKILLS[skill], action=action, **notes)
+                continue
+            options[label] = RouteCandidate(group=skill, description=SKILLS[skill], action=action)
+        raw_state = {k: v for k, v in group["state"].items() if k in ("summary", "status", "history")}
+        if raw_state.get("status") == "waiting_input":
+            raw_state["status"] = "active"
         for text, wanted, *attachments in group["cases"]:
-            state = RouteState(text=text, attachments=attachments[0] if attachments else (), **group["state"])
+            if wanted not in options and wanted not in {"ambiguous", "no_match"}:
+                continue
+            state = RouteState(text=text, attachments=attachments[0] if attachments else (), **raw_state)
             yield state, options, wanted
 
 
@@ -40,22 +39,20 @@ def image_cases():
     for file, text, status, wanted in (
         ("python", "What is wrong here?", "completed", "support:new"),
         ("postgres", "Same problem after step two", "active", "support:continue"),
-        ("postgres", "", "waiting_input", "support:continue"),
-        ("menu", "", "waiting_input", "no_match"),
+        ("postgres", "", "active", "support:continue"),
+        ("menu", "", "active", "no_match"),
     ):
         state = RouteState(
             text=text,
             attachments=("image",),
             status=status,
             summary="PostgreSQL connection refused on localhost port 5432",
-            question="Please upload the connection error" if status == "waiting_input" else "",
-            expected=("image",) if status == "waiting_input" else (),
         )
         data = (Path(__file__).parent / "fixtures" / f"{file}.png").read_bytes()
         yield state, options, wanted, (("image/png", data),)
 
 
-async def test_live_routing():
+def live_config():
     backend = os.getenv("ROUTER_EVAL_PROVIDER")
     if backend not in {"openai", "jev"}:
         pytest.skip("Set ROUTER_EVAL_PROVIDER and ROUTER_EVAL_KEY to opt in")
@@ -69,6 +66,11 @@ async def test_live_routing():
         strategy_router_key=os.environ["ROUTER_EVAL_KEY"],
         **settings,
     )
+    return backend, config
+
+
+async def test_live_routing():
+    backend, config = live_config()
     from nonebot_plugin_strategy_router import RouteRequest
     from nonebot_plugin_strategy_router.builtins.extensions.jev import JevExtension
     from nonebot_plugin_strategy_router.builtins.extensions.openai import OpenAIExtension
@@ -117,3 +119,81 @@ async def test_live_routing():
         )
     )
     assert expected and not outcomes["extension_error"]
+
+
+def batch_cases():
+    from nonebot_plugin_strategy_router import BatchCandidate, BatchMessage, BatchRequest
+
+    samples = [
+        (
+            [("u1", "Weather forecast for"), ("u2", "Thanks!"), ("u1", "Hangzhou tomorrow?")],
+            {(("m1", "m3"), "weather")},
+            {"m2"},
+            set(),
+        ),
+        (
+            [("u1", "Analyze our Q3 sales figures"), ("u2", "Will it rain in Paris?")],
+            {(("m1",), "sales"), (("m2",), "weather")},
+            set(),
+            set(),
+        ),
+        ([("u1", "Please analyze our sales for"), ("u2", "Good night!")], set(), {"m2"}, {"m1"}),
+        (
+            [("u1", "Will it snow in Oslo?"), ("u1", "Compare Q1 and Q2 sales.")],
+            {(("m1",), "weather"), (("m2",), "sales")},
+            set(),
+            set(),
+        ),
+    ]
+    for index, (lines, wanted, ignored, deferred) in enumerate(samples):
+        for reverse in (False, True):
+            candidates, labels, messages = {}, {}, []
+            for actor in dict.fromkeys(a for a, _ in lines):
+                for skill in sorted(SKILLS, reverse=reverse):
+                    key = f"c{len(labels) + 1}"
+                    labels[key] = skill
+                    candidates[key] = BatchCandidate(actor=actor, batch=True, group=key, description=SKILLS[skill])
+            for i, (actor, text) in enumerate(lines):
+                messages.append(
+                    BatchMessage(
+                        id=f"m{i + 1}",
+                        actor=actor,
+                        text=text,
+                        offset_ms=100 * i,
+                        attachments=(),
+                        options=tuple(k for k, c in candidates.items() if c.actor == actor),
+                    )
+                )
+            yield (
+                index,
+                BatchRequest(messages=tuple(messages), candidates=candidates),
+                labels,
+                (wanted, ignored, deferred),
+            )
+
+
+async def test_live_batch():
+    if os.getenv("ROUTER_EVAL_PROVIDER") != "openai" or os.getenv("ROUTER_EVAL_BATCH") != "1":
+        pytest.skip("Opt in to synthetic batch scoring separately")
+    from nonebot_plugin_strategy_router.builtins.extensions.openai import OpenAIExtension
+
+    _, config = live_config()
+    provider = OpenAIExtension(config)
+    scores = Counter()
+    predictions = {}
+    try:
+        await provider.on_startup()
+        for index, request, labels, expected in batch_cases():
+            result = await provider.select_batch(request)
+            result.validate_partition(request)
+            groups = {(tuple(sorted(s.messages)), labels[s.key]) for s in result.selections}
+            actual = (groups, set(result.ignored), set(result.deferred))
+            scores["requests"] += 1
+            scores["exact"] += actual == expected
+            scores["order_changes"] += predictions.setdefault(index, actual) != actual
+            scores["chatter_selected"] += sum(bool(set(ids) & expected[1]) for ids, _ in groups)
+            scores["missed_groups"] += len(expected[0] - groups)
+    finally:
+        await provider.on_shutdown()
+    print(json.dumps({"model": config.strategy_router_model, **scores}))
+    assert scores["exact"] == scores["requests"]

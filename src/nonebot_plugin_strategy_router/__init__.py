@@ -11,33 +11,30 @@ for dependency in (
     require(dependency)
 
 from . import lifecycle
+from .batch import BatchAttachment, BatchCandidate, BatchDecision, BatchMessage, BatchRequest, BatchSelection
 from .config import Config, plugin_config
 from .errors import ExtensionError
-from .extension import Extension, load_extension
+from .extension import BatchExtension, Extension, load_extension
 from .i18n import msg
 from .matcher import RouteMatcher, on_route
 from .router import (
-    cancel_task,
+    cancel_pending,
     dispatch,
-    forget_tasks,
-    get_active_task,
+    forget_history,
+    invalidate_message,
     list_routes,
-    list_tasks,
-    pause_task,
     pending_choice,
-    resume_task,
 )
 from .types import (
     DispatchResult,
     RouteCandidate,
     RouteContext,
     RouteDecision,
+    RouteMessage,
     RouteRequest,
-    RouteResult,
     RouteSpec,
     RouteState,
     RouteTurn,
-    TaskInfo,
 )
 
 __plugin_meta__ = PluginMetadata(
@@ -52,17 +49,21 @@ __plugin_meta__ = PluginMetadata(
 
 __all__ = [
     "Config",
-    "TaskInfo",
     "load_extension",
     "load_builtin_plugin",
     "load_builtin_plugins",
-    "pause_task",
-    "resume_task",
-    "forget_tasks",
-    "cancel_task",
-    "get_active_task",
-    "list_tasks",
+    "forget_history",
+    "cancel_pending",
+    "invalidate_message",
     "pending_choice",
+    "BatchAttachment",
+    "BatchMessage",
+    "BatchCandidate",
+    "BatchDecision",
+    "BatchRequest",
+    "BatchSelection",
+    "BatchExtension",
+    "RouteMessage",
     "Extension",
     "ExtensionError",
     "RouteMatcher",
@@ -71,7 +72,6 @@ __all__ = [
     "RouteDecision",
     "RouteRequest",
     "RouteCandidate",
-    "RouteResult",
     "RouteState",
     "RouteTurn",
     "DispatchResult",

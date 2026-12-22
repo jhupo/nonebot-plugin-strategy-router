@@ -1,10 +1,9 @@
+import asyncio
 from typing import Annotated
 
 from nonebot.adapters import Message
 from nonebot.params import EventMessage
 from uniperm import grant_subject, require_perm, revoke_subject
-
-from nonebot_plugin_strategy_router import RouteResult
 
 
 async def test_uniperm_revocation(make, event, bot):
@@ -12,7 +11,6 @@ async def test_uniperm_revocation(make, event, bot):
 
     async def handler(message: Annotated[Message, EventMessage()]):
         calls.append(message)
-        return RouteResult("ok", "working")
 
     r = make(
         (
@@ -29,7 +27,8 @@ async def test_uniperm_revocation(make, event, bot):
     assert not r.extension.calls
     assert (await r.dispatch(bot, event(user=103), route_id="sales")).status == "denied"
     await grant_subject("default", "sales.read")
-    assert (await r.dispatch(bot, event(user=103))).status == "working"
+    assert (await r.dispatch(bot, event(user=103))).status == "dispatched"
+    await asyncio.gather(*tuple(r._running_handlers))
     await revoke_subject("default", "sales.read")
     assert (await r.dispatch(bot, event(user=103))).status == "denied"
     assert len(calls) == len(r.extension.calls) == 1

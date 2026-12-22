@@ -1,6 +1,6 @@
 from sqlalchemy import delete, select
 
-from .models import Conversation, History, Outbox, Task, Turn
+from .models import Batch, Conversation, History, Outbox, Task, Turn
 from .store import PENDING
 
 
@@ -19,6 +19,7 @@ async def cleanup(store):
         )
     )
     async with store.tx() as db:
+        await db.execute(delete(Batch).where(Batch.expires <= cutoff))
         scopes = (await db.scalars(stale)).all()
     for scope in scopes:
         async with store.tx() as db:
@@ -32,7 +33,6 @@ async def cleanup(store):
                     Turn.scope == scope,
                     Turn.created <= cutoff,
                     Turn.status.not_in(PENDING),
-                    ~select(Outbox.turn_id).where(Outbox.turn_id == Turn.id).exists(),
                 )
             )
             expired = await db.scalars(select(Task.id).where(Task.scope == scope, Task.updated <= cutoff))

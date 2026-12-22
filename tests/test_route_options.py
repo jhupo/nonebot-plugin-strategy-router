@@ -1,3 +1,4 @@
+import asyncio
 from typing import Annotated
 from unittest.mock import AsyncMock
 
@@ -72,7 +73,9 @@ async def test_native_rule_state_permission_and_payload(router, bot, event):
     from nonebot_plugin_strategy_router import dispatch
 
     result = await dispatch(bot, original, state=initial)
-    assert result.message is original.message and result.status == "done"
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(router._running_handlers))
+    assert bot.send.await_args.kwargs["message"] is original.message
     assert initial == {"tag": tag}
     assert calls == ["open", "rule", "first", "handler", "close"]
     assert len(router.extension.calls) == 1
@@ -118,6 +121,7 @@ async def test_command_bridge(router, bot, event, monkeypatch):
         original = event("/stock.read red")
         await handle_event(bot, original)
         await handle_event(bot, event("/lookup blue"))
+        await asyncio.gather(*tuple(router._running_handlers))
         await handle_event(bot, event("/lookupbad"))
         await handle_event(bot, event("/lookup blocked", user=999))
         assert len(seen) == 2
@@ -126,7 +130,7 @@ async def test_command_bridge(router, bot, event, monkeypatch):
         assert seen[0][1:3] == (("stock", "read"), "red")
         assert seen[1][1:3] == (("lookup",), "blue")
         assert bot.send.await_count == 2
-        assert bot.send.await_args.args[1] == "ok"
+        assert bot.send.await_args.kwargs["message"] == "ok"
         assert not router.extension.calls
         assert router.scheduler.run.await_count == 2
     finally:
@@ -160,14 +164,15 @@ async def test_observable_without_body_or_exception_text(router, bot, event):
     try:
         await router.dispatch(bot, event("do-not-log-body"), send=True)
         await router.dispatch(bot, event("broken"))
+        await asyncio.gather(*tuple(router._running_handlers))
         await router.dispatch(bot, event("denied", user=42))
     finally:
         logger.remove(sink)
     text = "\n".join(r["message"] for r in records)
     assert "do-not-log" not in text
-    assert "phase=decision result=matched" in text and "phase=delivery result=sent" in text
-    assert "phase=turn result=done" in text and "route=demo" in text and "duration_ms=" in text
-    assert "phase=failure result=LookupError" in text
+    assert "phase=decision result=matched" in text
+    assert "phase=turn result=dispatched" in text and "route=demo" in text and "duration_ms=" in text
+    assert "phase=handler result=failed" in text
     assert {r["level"].name for r in records} == {"INFO", "WARNING", "ERROR"}
 
 
@@ -197,29 +202,7 @@ def test_reject_invalid_or_reserved_command(router, cmd, aliases):
     assert not router.registry.snapshot()
 
 
-async def test_route_dependencies_close_before_commit(router, bot, event):
-    async def broken():
-        yield "result"
-        raise RuntimeError("cleanup failed")
-
-    demo = on_route("demo", "demo", affinity="sticky")
-
-    @demo.handle()
-    async def handler(value: Annotated[str, Depends(broken)]):
-        from nonebot_plugin_strategy_router import RouteResult
-
-        return RouteResult(value, "working")
-
-    router.registry.freeze()
-    result = await router.dispatch(bot, event("start"))
-    assert result.status == "failed" and result.message != "result"
-    await router.dispatch(bot, event("next"))
-    assert len(router.extension.calls) == 2
-
-
 async def test_rule_applies_to_sticky_and_direct_calls(router, bot, event):
-    from nonebot_plugin_strategy_router import RouteResult
-
     async def allowed(event: Event):
         return event.get_plaintext() == "start"
 
@@ -229,15 +212,13 @@ async def test_rule_applies_to_sticky_and_direct_calls(router, bot, event):
     @item.handle()
     async def run(event: Event):
         calls.append(event)
-        return RouteResult("ok", "working")
 
     router.registry.freeze()
     original = event("start")
-    assert (await router.dispatch(bot, original)).status == "working"
-    follow = event("skip")
-    assert (await router.dispatch(bot, follow)).status == "working"
+    assert (await router.dispatch(bot, original)).status == "dispatched"
     assert (await router.dispatch(bot, event("skip"), route_id="demo")).status == "no_match"
-    assert calls == [original, follow] and len(router.extension.calls) == 1
+    await asyncio.gather(*tuple(router._running_handlers))
+    assert calls == [original] and len(router.extension.calls) == 1
 
 
 async def test_dispatch_command_params(router, bot, event):
@@ -255,7 +236,8 @@ async def test_dispatch_command_params(router, bot, event):
 
     router.registry.freeze()
     result = await router.dispatch(bot, event("hello"))
-    assert result.status == "done"
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(router._running_handlers))
     assert seen == [None]
 
 
@@ -360,10 +342,11 @@ async def test_restored_confirmation_rebuilds_command_state(make, bot, event):
     first = start()
     original = event("either")
     result = await first.dispatch(bot, original, send=True)
-    assert result.status == "ambiguous" and result.delivery == "sent"
+    assert result.status == "ambiguous" and bot.send.await_count == 1
     await first.aclose()
     restored = start()
     result = await restored.dispatch(bot, event("2"), choice=(result.token, 2))
-    assert result.status == "done" and result.route_id == "b"
+    assert result.status == "dispatched" and result.route_id == "b"
+    await asyncio.gather(*tuple(restored._running_handlers))
     assert seen == [("either", None)]
     provider.select.assert_awaited_once()

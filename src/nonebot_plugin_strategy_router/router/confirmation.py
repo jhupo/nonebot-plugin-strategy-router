@@ -52,7 +52,7 @@ class PendingPrompts:
             token=token,
             expires=expires,
             created=self.store.now(),
-            task=claim.active.id if claim.active and not (claim.clear or claim.pause) else None,
+            task=claim.active.id if claim.active and not claim.clear else None,
             version=claim.version + 1,
             payload=claim.turn.payload if request and not any(a.previous for a in request.attachments) else None,
             **details,

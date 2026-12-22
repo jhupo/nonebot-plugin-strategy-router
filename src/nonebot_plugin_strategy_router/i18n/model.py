@@ -103,6 +103,7 @@ class StrategyRouterHelp:
 
 
 class StrategyRouterManage:
+    batch: LangItem = LangItem("strategy_router", "manage.batch")
     saved: LangItem = LangItem("strategy_router", "manage.saved")
     invalid: LangItem = LangItem("strategy_router", "manage.invalid")
     confirm: LangItem = LangItem("strategy_router", "manage.confirm")

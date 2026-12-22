@@ -2,11 +2,9 @@ import asyncio
 
 from nonebot_plugin_alconna.uniseg import image_fetch
 
-from ..config import TASK_TTL
 from ..errors import ExtensionError, Rejected, StaleTurn
 from ..extension import before_request
 from ..runtime.log import emit, timed
-from ..storage.tasks import suspended
 from ..types import RouteDecision, RouteRequest
 from .context import Candidate, project
 
@@ -20,11 +18,10 @@ def compatible(binding, request):
     return (not request.text or "text" in spec.accepts) and all(a.kind in spec.accepts for a in request.attachments)
 
 
-async def fetch_images(request, bot):
+async def fetch_images(request, bot, *, remaining=10 * 1024 * 1024):
     if len(request.images) > 4:
         raise Rejected("too_large", "error.too_large")
     images = []
-    remaining = 10 * 1024 * 1024
     for image in request.images:
         if image is None or (image.path and not image.raw):
             raise Rejected("incompatible", "file.image")
@@ -48,14 +45,24 @@ async def fetch_images(request, bot):
 
 
 class RouteSelector:
-    def __init__(self, registry, extension, store, interactions):
-        self.interactions = interactions
+    def __init__(self, registry, extension, store):
         self.registry = registry
         self.extension = extension
         self.store = store
         self.config = store.config
 
         self.capacity = asyncio.Semaphore(min(8, self.config.strategy_router_concurrency))
+
+        self.batch_gate = asyncio.Lock()
+        self.last_batch = -1.0
+
+    async def pace_batch(self):
+        """Pace batch projections and built-in retries without occupying business slots."""
+        async with self.batch_gate:
+            loop = asyncio.get_running_loop()
+            if delay := max(0, self.last_batch + 0.125 - loop.time()):
+                await asyncio.sleep(delay)
+            self.last_batch = loop.time()
 
     def uses_images(self, request):
         return self.config.strategy_router_enable_images and self.extension.supports_images and bool(request.images)
@@ -74,49 +81,15 @@ class RouteSelector:
         if local or incompatible or denied:
             emit("eligibility", "excluded", level="DEBUG", local=local, incompatible=incompatible, denied=denied)
 
-    async def resumable(self, claim, bindings):
-        routes = {
-            key: b.spec.version
-            for key, b in bindings.items()
-            if b.spec.context_scope == "task" and b.spec.affinity != "none"
-        }
-        if not routes:
-            return []
-        found = []
-        cutoff = self.store.now() - min(self.store.retention, TASK_TTL)
-        async for task in suspended(
-            self.store,
-            claim.scope,
-            routes=routes,
-            epoch=claim.turn.epoch,
-            cutoff=cutoff,
-            fingerprint=self.store.provider_id,
-        ):
-            if claim.access and not claim.access.owns(task):
-                continue
-            if task.details.get("prompt") and task.details.get("ready_at") is None:
-                continue
-            if task.details.get("native") and (
-                not self.interactions.available(task) or task.details.get("waiter") != claim.access.source.actor
-            ):
-                continue
-            found.append(Candidate(bindings[task.route], task))
-            if len(found) == 3:
-                break
-        return found
-
-    async def resolve(self, claim, access, request, active, bindings, paused):
-        restricted = active and active.status != "completed" and not access.owns(active)
+    async def resolve(self, claim, access, request, active, bindings):
         current = None
         available = []
         for route, binding in bindings.items():
             if active and active.route == route:
                 current = Candidate(binding, active)
                 available.append(current)
-            if not restricted and await access.matches.get(binding, request):
+            if await access.matches.get(binding, request):
                 available.append(Candidate(binding))
-        if not restricted:
-            available.extend(c for c in paused if not (request.ambient and c.task.details.get("native")))
         emit(
             "candidates", "filtered", routes=sorted({c.binding.spec.route_id for c in available}), count=len(available)
         )

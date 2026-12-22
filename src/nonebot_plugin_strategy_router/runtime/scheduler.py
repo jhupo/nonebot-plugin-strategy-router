@@ -33,14 +33,16 @@ class Scheduler:
                 worker.cancel()
                 return
 
-    def interrupt(self, scope, epoch):
-        for (owner, generation), (claim, worker, stop) in list(self.running.items()):
-            if owner == scope and generation < epoch:
+    def interrupt(self, turn):
+        for (scope, epoch), (claim, worker, stop) in list(self.running.items()):
+            if scope == turn.scope and (
+                epoch < turn.epoch or (claim.turn.actor == turn.actor and claim.turn.seq < turn.seq)
+            ):
                 emit("queue", "interrupted", turn_id=claim.turn.id)
                 stop.set()
                 worker.cancel()
 
-    async def run(self, identity, execute, *, payload=None, replay=None):
+    async def run(self, identity, execute, *, payload=None, replay=None, planned=None, deadline=None):
         if self.closed or len(self.waiters) >= 9 * self.config.strategy_router_concurrency:
             emit("queue", "closed" if self.closed else "full", level="WARNING", outstanding=len(self.waiters))
             raise Rejected("busy", "error.busy")
@@ -50,7 +52,7 @@ class Scheduler:
         claim = turn = key = None
         held = False
         try:
-            turn = replay or await queue.admit(self.store, identity, payload=payload)
+            turn = planned or replay or await queue.admit(self.store, identity, payload=payload)
             emit("admission", "allowed", turn_id=turn.id, replay=replay is not None)
             key = (turn.scope, turn.epoch)
             local_queue = self.queues.setdefault(key, {})
@@ -59,7 +61,12 @@ class Scheduler:
                 raise StaleTurn
             ready = local_queue[turn.seq] = asyncio.Event()
             emit("queue", "waiting", level="DEBUG", turn_id=turn.id, depth=len(local_queue), running=len(self.running))
-            async with asyncio.timeout(self.config.strategy_router_queue_timeout_seconds):
+            wait = self.config.strategy_router_queue_timeout_seconds
+            if deadline is not None:
+                wait = min(wait, deadline - asyncio.get_running_loop().time())
+                if wait <= 0:
+                    raise TimeoutError
+            async with asyncio.timeout(wait):
                 while not claim:
                     if self.closed:
                         raise StaleTurn

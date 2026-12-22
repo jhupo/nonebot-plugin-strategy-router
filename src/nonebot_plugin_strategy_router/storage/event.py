@@ -10,6 +10,45 @@ from nonebot.adapters import Bot, Event
 from nonebot.compat import type_validate_python
 
 
+def plain_event(event):
+    """Only replay native text with no hidden quote, media or opaque event extras."""
+    if getattr(event, "model_extra", None):
+        return False
+    if any(
+        getattr(event, key, None) is not None
+        for key in (
+            "reply",
+            "reply_to_message",
+            "quote",
+            "media_group_id",
+            "forward_origin",
+            "attachment",
+            "attachments",
+        )
+    ):
+        return False
+    # An additional structured field can hide a quoted message or a file even on a text event.
+    for key, value in event.model_dump().items():
+        if key in ("message", "original_message"):
+            continue
+        if key == "sender" and isinstance(value, dict):
+            if any(isinstance(v, (dict, list, tuple, bytes)) for v in value.values()):
+                return False
+        elif isinstance(value, (dict, list, tuple, bytes)):
+            return False
+    message = event.get_message()
+    original = getattr(event, "original_message", message)
+    return (
+        bool(message)
+        and original == message
+        and all(
+            segment.is_text() and set(segment.data) == {"text"} and isinstance(segment.data["text"], str)
+            for segment in message
+        )
+        and getattr(event, "raw_message", str(message)) == str(message)
+    )
+
+
 def encode(bot, event, request, enabled):
     if not enabled or request.notice or not isinstance(bot, Bot):
         return None

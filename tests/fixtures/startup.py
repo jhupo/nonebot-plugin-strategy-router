@@ -38,7 +38,7 @@ plugins = {
 }
 assert set(plugins) == set(m.plugin_config.strategy_router_builtin_plugins)
 if "message" in plugins:
-    assert sorted(item.priority for item in plugins["message"].matcher) == [10, 90]
+    assert sorted(item.priority for item in plugins["message"].matcher) == [10, 10, 90]
     assert m.load_builtin_plugin("message") is plugins["message"]
 if custom:
     from nonebot_plugin_alconna import Alconna, on_alconna
@@ -48,8 +48,8 @@ if custom:
 
 
 @m.on_route("demo", "demo").handle()
-async def handler(message: Annotated[Message, EventMessage()]):
-    return "OK"
+async def handler(bot: Bot, event: PrivateMessageEvent, message: Annotated[Message, EventMessage()]):
+    await bot.send(event, "OK")
 
 
 async def main():
@@ -101,13 +101,14 @@ async def main():
             db.add(RouteGroup(namespace=source.namespace, name="suite", routes=["demo"], mode="auto", revision="1"))
         assert runtime.extension.started == 1
         await handle_event(bot, e)
+        await asyncio.gather(*tuple(runtime._running_handlers))
         if sys.argv[1] == "api_only":
             assert not bot.send.await_count
             await m.dispatch(bot, e, send=True)
-            control = e.model_copy(update={"message_id": 334, "message": Message("/route status")})
+            await asyncio.gather(*tuple(runtime._running_handlers))
+            control = e.model_copy(update={"message_id": 334, "message": Message("/route cancel")})
             await handle_event(bot, control)
             assert bot.send.await_count == 1
-            assert (await m.get_active_task(bot, control)).route_id == "demo"
             assert (await m.dispatch(bot, e)).status == "duplicate"
             # Parsing a control through the API must not install a global matcher.
             await handle_event(bot, control.model_copy(update={"message_id": 335}))
@@ -120,6 +121,7 @@ async def main():
         if sys.argv[1] in ("help", "both"):
             assert "demo" in str(bot.send.await_args)
             await handle_event(bot, e.model_copy(update={"message_id": 350, "message": Message("weather")}))
+            await asyncio.gather(*tuple(runtime._running_handlers))
             assert bot.send.await_count == (2 if sys.argv[1] == "both" else 1)
         else:
             assert bot.send.await_args.args[1] == "OK"
@@ -129,7 +131,7 @@ async def main():
                 (
                     "!assist status",
                     "!!assist status",
-                    "show current task",
+                    "cancel",
                     "!other foo",
                     "!!assistant status",
                     "weather",
@@ -148,9 +150,8 @@ async def main():
                 )
                 bot.send.reset_mock()
                 await handle_event(bot, current)
+                await asyncio.gather(*tuple(runtime._running_handlers))
                 assert bot.send.await_count == int(mid in (402, 405)), raw
-                if mid == 402:
-                    assert "demo" in str(bot.send.await_args)
     await _engines[""].dispose()
     await runtime.aclose()
     assert runtime.extension.closed == 1

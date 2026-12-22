@@ -428,6 +428,11 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "batch": {
+              "title": "batch",
+              "description": "value of lang item type 'batch'",
+              "type": "string"
+            },
             "saved": {
               "title": "saved",
               "description": "value of lang item type 'saved'",

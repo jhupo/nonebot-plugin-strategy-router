@@ -9,7 +9,7 @@ from nonebot.params import CommandArg, EventMessage
 require("nonebot_plugin_strategy_router")
 
 
-from nonebot_plugin_strategy_router import RouteContext, RouteResult, list_routes, on_route
+from nonebot_plugin_strategy_router import RouteContext, list_routes, on_route
 
 echo = on_route(
     "demo.echo",
@@ -49,6 +49,6 @@ async def inspect_report(ctx: RouteContext):
         await report.finish("Report complete.")
     files = [ref for ref in ctx.attachments if ref.kind == "file"]
     if not files:
-        return RouteResult(message="Please upload a file.", status="need_input", missing=("file",))
+        await report.finish("Please upload a file.")
     # Count the native segments without opening any file or following any URL.
-    return RouteResult(message=f"Files received: {len(files)}. Send end to finish.", status="working")
+    await report.finish(f"Files received: {len(files)}. Send end to finish.")

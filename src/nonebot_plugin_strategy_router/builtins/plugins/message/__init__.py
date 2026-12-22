@@ -1,5 +1,5 @@
 from arclet.alconna import command_manager
-from nonebot import get_driver, on_fullmatch, on_message
+from nonebot import get_driver, on_fullmatch, on_message, on_notice
 from nonebot.adapters import Bot, Event
 from nonebot.consts import CMD_KEY, PREFIX_KEY
 from nonebot.matcher import Matcher
@@ -7,23 +7,17 @@ from nonebot.rule import to_me
 from nonebot.typing import T_State
 
 from .... import (
-    cancel_task,
-    forget_tasks,
-    get_active_task,
+    cancel_pending,
+    forget_history,
+    invalidate_message,
     lifecycle,
-    list_routes,
-    list_tasks,
-    pause_task,
     pending_choice,
-    resume_task,
 )
-from ....i18n import msg, t, words
+from ....i18n import words
 from ....router.context import Input, capture
 from ....runtime.log import log_ignored
 
-controls = {
-    phrase: action for action in ("pause", "cancel", "resume", "status", "tasks", "forget") for phrase in words(action)
-}
+controls = {phrase: action for action in ("cancel", "forget") for phrase in words(action)}
 
 
 def is_command(bot: Bot, request: Input) -> bool:
@@ -64,34 +58,19 @@ control = on_fullmatch(
 message = on_message(priority=90, block=False)
 
 
-def describe(tasks):
-    return (
-        "\n".join(f"{task.task_id[:10]} · {task.route_id} · {t('status.' + task.status)}" for task in tasks[:30])
-        or msg.task.none()
-    )
+def is_recall(event: Event) -> bool:
+    return getattr(event, "notice_type", None) == "group_recall" and getattr(event, "message_id", None) is not None
+
+
+@on_notice(rule=is_recall, priority=10, block=False).handle()
+async def handle_recall(bot: Bot, event: Event):
+    await invalidate_message(bot, event)
 
 
 @control.handle()
 async def handle_control(bot: Bot, event: Event, matcher: Matcher):
     action = controls[event.get_plaintext().strip().casefold()]
-    if action in ("pause", "cancel", "forget"):
-        result = await {"pause": pause_task, "cancel": cancel_task, "forget": forget_tasks}[action](bot, event)
-    elif action == "status":
-        task = await get_active_task(bot, event)
-        if not task and not await list_routes(bot, event):
-            return
-        matcher.stop_propagation()
-        await matcher.finish(describe([task] if task else []))
-    else:
-        tasks = await list_tasks(bot, event)
-        if action == "resume":
-            tasks = [task for task in tasks if task.status == "suspended"]
-        if not tasks and not await list_routes(bot, event):
-            return
-        if action == "tasks" or len(tasks) != 1:
-            matcher.stop_propagation()
-            await matcher.finish(describe(tasks))
-        result = await resume_task(bot, event, tasks[0].task_id)
+    result = await {"cancel": cancel_pending, "forget": forget_history}[action](bot, event)
     if result.accepted:
         matcher.stop_propagation()
         if result.message:
@@ -120,7 +99,7 @@ async def handle_message(bot: Bot, event: Event, matcher: Matcher, state: T_Stat
             kind, token = pending
             answer = "confirm" if text in words("yes") else "reject" if text in words("no") else int(text)
             if kind == "forget" and answer == "confirm":
-                result = await forget_tasks(bot, event, token=token)
+                result = await forget_history(bot, event, token=token)
                 if result.accepted:
                     matcher.stop_propagation()
                     if result.message:

@@ -6,8 +6,8 @@ from ...extension import before_request
 from ...runtime.log import timed
 
 
-def instructions(package):
-    return files(package).joinpath("prompt.md").read_text(encoding="utf-8")
+def instructions(package, name="prompt.md"):
+    return files(package).joinpath(name).read_text(encoding="utf-8")
 
 
 class RequestBudget:

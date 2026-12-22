@@ -5,50 +5,41 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 
 from ..errors import Rejected, StaleTurn
-from .models import Outbox, Task, Turn
-from .store import PENDING, Claim
+from .models import Task, Turn
+from .store import BUSINESS, PENDING, Claim
 
 
-async def cancel(db, c, now) -> bool:
-    """Invalidate the previous generation inside the admission transaction."""
+async def cancel(db, c, now, actor=None) -> bool:
+    """Invalidate pending routing turns and confirmation prompts inside the admission transaction."""
     scope = c.scope
-    busy = bool(c.active or (c.pending and not c.pending.get("expired")) or (c.lease and c.expires > now))
+    busy = bool((c.pending and not c.pending.get("expired")) or (c.lease and c.expires > now))
     if not busy:
         busy = bool(await db.scalar(select(Turn.id).where(Turn.scope == scope, Turn.status.in_(PENDING)).limit(1)))
-    if not busy:
-        busy = bool(
-            await db.scalar(select(Outbox.turn_id).where(Outbox.scope == scope, Outbox.status == "pending").limit(1))
-        )
-    c.epoch += 1
+    # A shared participant must not invalidate another author's pending turns.
+    turns = update(Turn).where(Turn.scope == scope, Turn.seq < c.serial, Turn.status.in_(PENDING))
+    if actor is None:
+        c.epoch += 1
+    else:
+        turns = turns.where(Turn.actor == actor)
     c.version += 1
     c.lease = None
     c.expires = 0
     c.pending = None
-    if c.active:
-        await db.execute(
-            update(Task)
-            .where(Task.id == c.active, Task.scope == scope, Task.status != "completed")
-            .values(status="cancelled")
-        )
-    c.active = None
-    await db.execute(
-        update(Turn)
-        .where(Turn.scope == scope, Turn.seq < c.serial, Turn.status.in_(PENDING))
-        .values(status="cancelled", payload=None)
-    )
-    await db.execute(
-        update(Outbox)
-        .where(Outbox.scope == scope, Outbox.seq < c.serial, Outbox.status == "pending")
-        .values(status="cancelled", text=None, target=None)
-    )
+    await db.execute(turns.values(status="cancelled", payload=None))
     return busy
 
 
-async def admit(store, identity, *, cancel_current=False, payload=None, access=None):
+async def admit(
+    store, identity, *, cancel_current=False, payload=None, access=None, buffered=False, bucket=None, owner=None
+):
     scope = identity.scope
     await store.ensure(scope)
     async with store.tx() as db:
         c = await store.lock(db, scope)
+        if buffered:
+            from .batch import reserve
+
+            await reserve(db, store, bucket, owner)
         if cancel_current and access:
             try:
                 await store.guard_policy(db, access)
@@ -56,7 +47,8 @@ async def admit(store, identity, *, cancel_current=False, payload=None, access=N
                 raise Rejected("denied", "permission.expired") from None
         if await db.get(Turn, identity.event_key):
             raise Rejected("duplicate", "")
-        if cancel_current and identity.shared and not identity.admin:
+        scoped = identity.shared and not identity.admin
+        if cancel_current and scoped:
             task = await db.get(Task, c.active) if c.active else None
             owner = (c.pending or {}).get("actor")
             if task and task.status != "completed":
@@ -67,18 +59,21 @@ async def admit(store, identity, *, cancel_current=False, payload=None, access=N
                 )
             if not owner and task:
                 owner = task.details.get("owner")
-            if owner != identity.actor:
+            running = await db.scalar(
+                select(Turn.actor).where(Turn.scope == scope, Turn.status.in_(("running", "executing"))).limit(1)
+            )
+            if owner != identity.actor or (running and running != identity.actor):
                 raise Rejected("denied", "route.denied")
-        if not cancel_current:
+        if not cancel_current and not buffered:
             count = await db.scalar(
-                select(func.count()).select_from(Turn).where(Turn.scope == scope, Turn.status.in_(PENDING))
+                select(func.count()).select_from(Turn).where(Turn.scope == scope, Turn.status.in_(BUSINESS))
             )
             if count >= 1 + store.config.strategy_router_session_queue_size:
                 raise Rejected("busy", "error.queue_full")
         c.serial += 1
-        status = "queued"
+        status = "buffered" if buffered else "queued"
         if cancel_current:
-            status = "cancelled" if await cancel(db, c, store.now()) else "idle"
+            status = "cancelled" if await cancel(db, c, store.now(), identity.actor if scoped else None) else "idle"
         row = Turn(
             scope=scope,
             seq=c.serial,
@@ -102,7 +97,7 @@ async def claim(store, turn, *, replay=False):
         if c.epoch != turn.epoch:
             raise StaleTurn
         t = await db.get(Turn, turn.id)
-        if not t or t.status != ("running" if replay else "queued"):
+        if not t or t.status != ("running" if replay else "planned" if turn.batch_id else "queued"):
             raise StaleTurn
         if c.lease and c.expires > now:
             if replay:
@@ -131,6 +126,6 @@ async def finish(store, turn, claim=None, status="aborted"):
             c.lease = None
             c.expires = 0
         t = await db.get(Turn, turn.id)
-        if t and (t.status == "queued" or (claim and t.status in PENDING)):
+        if t and (t.status in ("planned", "queued") or (claim and t.status in PENDING)):
             t.status = "review" if t.status == "executing" else status
             t.payload = None

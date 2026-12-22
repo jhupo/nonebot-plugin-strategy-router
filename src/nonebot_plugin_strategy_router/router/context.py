@@ -11,7 +11,7 @@ from nonebot_plugin_alconna.uniseg import At, Image, Reply, SerializeFailed, Uni
 from ..matcher import RouteMatcher
 from ..storage.models import Task
 from ..storage.tasks import history
-from ..types import Attachment, RouteCandidate, RouteState, RouteTurn
+from ..types import Attachment, RouteCandidate, RouteMessage, RouteState, RouteTurn
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +26,10 @@ class Input:
     notice: bool = False
     ambient: bool = False
     state: T_State = field(default_factory=dict, repr=False, compare=False)
+
+    messages: tuple[RouteMessage, ...] = ()
+    reply_id: str | None = None
+    selection: "Candidate | None" = None
 
     def ensure_prefix(self, bot: Bot) -> None:
         """Host dispatch and restored prompts may bypass NoneBot's handle_event()."""
@@ -43,11 +47,21 @@ def capture(event, *, bot, target=None, state=None):
         raise ValueError("Unsupported event")
     message = event.get_message()
     text = event.get_plaintext().strip()
-    refs, images = inspect_segments(message, bot)
-    return Input(event, text, refs, images=images, target=target, state=state)
+    if not text and isinstance(caption := getattr(event, "caption", None), str):
+        text = caption.strip()
+    replies = []
+    refs, images = inspect_segments(message, bot, replies)
+    # Some adapters remove the reply segment before invoking matchers.
+    quoted = getattr(event, "reply", None) or getattr(event, "reply_to_message", None)
+    if (mid := getattr(quoted, "message_id", None)) is not None:
+        replies.append(str(mid))
+    replies = list(dict.fromkeys(replies))
+    return Input(
+        event, text, refs, images=images, reply_id=replies[0] if len(replies) == 1 else None, target=target, state=state
+    )
 
 
-def inspect_segments(message, bot):
+def inspect_segments(message, bot, replies=None):
     refs = []
     images = []
     for index, segment in enumerate(message):
@@ -62,7 +76,9 @@ def inspect_segments(message, bot):
             refs.append(Attachment(index, segment.type, segment))
             if segment.type == "image":
                 images.append(None)
-        for item in view:
+        for part, item in enumerate(view):
+            if isinstance(item, Reply) and replies is not None and item.id is not None:
+                replies.append(str(item.id))
             if isinstance(item, (At, Reply)):
                 continue
             kind = "audio" if isinstance(item, Voice) else item.type
@@ -70,7 +86,7 @@ def inspect_segments(message, bot):
                 kind = segment.type
             if kind == "image":
                 images.append(item if isinstance(item, Image) else None)
-            refs.append(Attachment(index, kind, segment))
+            refs.append(Attachment(index, kind, segment, part_index=part))
     return tuple(refs), tuple(images)
 
 
@@ -90,15 +106,6 @@ def previous(refs):
     return tuple(replace(r, previous=True) for r in refs)
 
 
-ATTACHMENT_KINDS = frozenset({"image", "file", "audio", "video"})
-
-
-def expected(task):
-    if not task:
-        return ()
-    return tuple(sorted(ATTACHMENT_KINDS.intersection(task.details.get("missing", ()))))
-
-
 @dataclass(frozen=True, slots=True)
 class Candidate:
     binding: type[RouteMatcher]
@@ -106,9 +113,7 @@ class Candidate:
 
     @property
     def action(self):
-        if self.task is None:
-            return "new"
-        return "resume" if self.task.status == "suspended" else "continue"
+        return "new" if self.task is None else "continue"
 
     @property
     def reference(self):
@@ -117,15 +122,10 @@ class Candidate:
 
     def option(self, group="g1", *, shared=False):
         spec = self.binding.spec
-        details = self.task.details if self.action == "resume" and not shared else {}
         return RouteCandidate(
             description=spec.description,
             group=group,
             action=self.action,
-            summary=details.get("summary", "")[:512],
-            question=details.get("question", "")[:256],
-            expected=expected(self.task) if details else (),
-            waiting_input=bool(details.get("missing")),
         )
 
 
@@ -133,7 +133,6 @@ async def project(store, request, current: Candidate | None, *, shared=False):
     task = current.task if current else None
     details = {}
     turns: tuple[RouteTurn, ...] = ()
-    needs: tuple[str, ...] = ()
     if (
         not shared
         and current
@@ -143,7 +142,6 @@ async def project(store, request, current: Candidate | None, *, shared=False):
         and task.details.get("provider") == store.provider_id
     ):
         details = task.details
-        needs = expected(task)
         if limit := store.config.strategy_router_history_turns:
             rows = await history(store, task, limit=limit, outbound=True)
             turns = tuple(
@@ -153,10 +151,8 @@ async def project(store, request, current: Candidate | None, *, shared=False):
         {
             "text": request.text,
             "attachments": tuple(a.kind for a in request.attachments),
-            "status": task.status if task else None,
+            "status": task.status if task and task.status in ("active", "completed") else None,
             "history": turns,
-            "expected": needs,
             "summary": details.get("summary", "")[:512],
-            "question": details.get("question", "")[:256],
         }
     )

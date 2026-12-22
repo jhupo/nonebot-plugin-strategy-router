@@ -1,31 +1,29 @@
-"""Local state transitions: commands, confirmation, affinity, then classification."""
+"""Control-plane state transitions: commands, confirmation, affinity, then classification."""
 
 from dataclasses import replace
 from time import monotonic
 
-from ..config import FOLLOWUP_TTL, TASK_TTL
+from ..config import FOLLOWUP_TTL
 from ..errors import Rejected
 from ..i18n import msg
 from ..runtime.log import emit
-from ..storage.outbox import prompt_status
 from ..types import DispatchResult
-from .context import Candidate, expected, expired, previous
+from .confirmation import PendingPrompts
+from .context import Candidate, expired, previous
 from .executor import RouteExecutor, check
 from .selector import compatible
-from .task import TaskService
 
 
 class TurnController:
-    def __init__(self, routing, tasks: TaskService):
+    def __init__(self, routing, prompts: PendingPrompts):
         self.routing = routing
         self.store = routing.store
         self.config = self.store.config
         self.registry = routing.registry
-        self.tasks = tasks
-        self.prompts = tasks.prompts
-        self.executor = RouteExecutor(self.store, tasks.interactions, self.prompts, self.registry)
+        self.prompts = prompts
+        self.executor = RouteExecutor(self.store, self.registry)
 
-    async def handle(self, claim, access, request, stop):
+    async def handle(self, claim, access, request):
         access.selection_started = monotonic()
         if not await access.recheck():
             claim.pending = None
@@ -33,11 +31,10 @@ class TurnController:
         if expired(request.attachments, self.store.now()):
             raise Rejected("expired", "file.expired")
         if request.notice:
-            return await self.executor.execute(
+            return await self.executor.prepare(
                 claim,
                 access,
                 request,
-                stop,
                 Candidate(self.registry.get(request.target)),
                 source="notice",
             )
@@ -56,50 +53,17 @@ class TurnController:
                 return DispatchResult.ignored("ambient_pending_" + claim.pending["kind"])
             if claim.pending.get("actor") != actor:
                 return DispatchResult("held", msg.prompt.early())
-        if active:
-            age = now - active.updated
-            if active.status == "completed" and age >= FOLLOWUP_TTL:
-                active = None
-                claim.clear = True
-            elif active.status != "completed" and age >= TASK_TTL:
-                active = None
-                claim.pause = True
-        if request.ambient and active and active.details.get("native"):
-            return DispatchResult.ignored("ambient_native_wait")
+        if active and now - active.updated >= min(self.store.retention, FOLLOWUP_TTL):
+            active = None
+            claim.clear = True
         if access.policy.shared:
-            if (
-                active
-                and active.status == "completed"
-                and not (access.policy.direct or request.operation or request.target)
-            ):
+            if active and not (access.policy.direct or request.operation or request.target):
                 prior = self.registry.get(active.route)
                 if not prior or prior.spec.version != active.revision or not await access.permits(prior):
-                    # Hide the old task for this actor only. A miss must not clear another member's follow-up.
+                    # Hide the old routing pointer for this actor only.
                     active = claim.active = None
             if request.operation == "forget" and not access.identity.admin:
                 return DispatchResult("denied", msg.route.denied())
-            if (
-                active
-                and not access.owns(active)
-                and (
-                    request.operation == "pause"
-                    or (active.status != "completed" and (request.operation == "resume" or request.target))
-                )
-            ):
-                return DispatchResult("denied", msg.route.denied())
-            if (
-                active
-                and active.details.get("native")
-                and active.details.get("waiter") != actor
-                and request.operation != "forget"
-            ):
-                return DispatchResult("held", msg.prompt.early())
-        if request.operation == "pause":
-            claim.pending = None
-            claim.pause = True
-            return DispatchResult("paused", msg.task.suspended())
-        if request.operation == "resume":
-            return await self.tasks.resume(claim, access, request.text)
         if request.operation == "forget" and not request.choice:
             self.prompts.remember(claim, "forget")
             return DispatchResult("confirm", msg.prompt.forget())
@@ -107,7 +71,7 @@ class TurnController:
             claim.pending = None
             binding = self.registry.get(request.target)
             await check(access, binding, event=request.event)
-            return await self.apply(claim, access, request, stop, Candidate(binding), source="explicit")
+            return await self.apply(claim, access, request, Candidate(binding), source="explicit")
         pending = claim.pending
         if request.choice and (
             not pending
@@ -116,32 +80,16 @@ class TurnController:
         ):
             return DispatchResult("expired", msg.prompt.expired())
         if pending and not pending.get("ready", True):
-            if pending["expires"] > now and await prompt_status(self.store, pending.get("prompt")) in (
-                "pending",
-                "sending",
-            ):
+            if pending["expires"] > now:
                 return DispatchResult("held", msg.prompt.early())
             claim.pending = None
             return DispatchResult("expired", msg.prompt.unavailable())
         claim.pending = None
         if pending and not pending.get("expired"):
-            return await self.confirm(claim, access, request, stop, active, pending, now)
-        if active and (prompt := active.details.get("prompt")):
-            status = await prompt_status(self.store, prompt)
-            ready = active.details.get("ready_at")
-            if status in ("pending", "sending"):
-                return DispatchResult("held", msg.prompt.early())
-            if status != "sent" or ready is None:
-                claim.clear = True
-                return DispatchResult("expired", msg.prompt.unavailable())
-            if claim.turn.created < ready:
-                return DispatchResult("held", msg.prompt.early())
-        if active and active.details.get("native") and not self.tasks.interactions.available(active):
-            claim.clear = True
-            return DispatchResult("expired", msg.prompt.unavailable())
-        return await self.route(claim, access, request, stop, active)
+            return await self.confirm(claim, access, request, active, pending, now)
+        return await self.route(claim, access, request, active)
 
-    async def confirm(self, claim, access, request, stop, active, pending, now):
+    async def confirm(self, claim, access, request, active, pending, now):
         """Consume one scoped, versioned prompt; never classify the confirmation word."""
         if pending["kind"] != "files" and claim.turn.created < pending["created"] and pending["expires"] > now:
             claim.pending = {**pending, "version": claim.version + 1}
@@ -165,7 +113,7 @@ class TurnController:
                 request,
                 attachments=previous(old.attachments) + request.attachments,
             )
-            return await self.route(claim, access, request, stop, active)
+            return await self.route(claim, access, request, active)
         if answer == "reject" and not request.attachments:
             return DispatchResult("declined", msg.prompt.declined())
         accepted = answer == "confirm" if kind != "ambiguity" else answer in pending["choices"]
@@ -181,8 +129,6 @@ class TurnController:
         if expired(request.attachments, now):
             return DispatchResult("expired", msg.file.expired())
         claim.turn.payload = pending.get("payload")
-        if kind == "reroute":
-            return await self.classify(claim, access, request, stop, None, fresh=True)
         key = pending["choices"][answer] if kind == "ambiguity" else pending["choice"]
         route, rev, task_id = key
         binding = self.registry.get(route)
@@ -193,48 +139,33 @@ class TurnController:
             if active and active.id == task_id and active.route == route:
                 selected = Candidate(binding, active)
             else:
-                paused = await self.routing.resumable(claim, {route: binding})
-                selected = next((c for c in paused if c.task.id == task_id), None)
-                if not selected:
-                    return DispatchResult("expired", msg.prompt.changed())
-        return await self.apply(claim, access, request, stop, selected, confirmed=True, source="confirmation")
+                return DispatchResult("expired", msg.prompt.changed())
+        return await self.apply(claim, access, request, selected, source="confirmation")
 
-    async def route(self, claim, access, request, stop, active):
-        if request.ambient and active and (needs := expected(active)):
-            if not set(needs).intersection(a.kind for a in request.attachments):
-                return DispatchResult.ignored("ambient_missing_attachment")
-            if access.policy.direct:
-                return DispatchResult.ignored("ambient_unverified_attachment")
+    async def route(self, claim, access, request, active):
         if access.policy.direct:
             binding = self.registry.get(next(iter(access.policy.routes)))
             if not binding:
                 raise Rejected("unavailable", "route.unavailable")
-            if active and active.status == "completed":
-                active = None
-            return await self.apply(claim, access, request, stop, Candidate(binding, active), source="direct")
+            return await self.apply(claim, access, request, Candidate(binding), source="direct")
         if active:
             binding = self.registry.get(active.route)
-            if active.status != "completed" or not access.policy.shared:
+            if not access.policy.shared:
                 await check(access, binding, active)
             if request.ambient:
-                if binding.spec.context_scope == "local":
+                if binding and binding.spec.context_scope == "local":
                     return DispatchResult.ignored("ambient_local_task")
-                return await self.classify(claim, access, request, stop, active)
-            locked = active.affinity == "sticky" or binding.spec.context_scope == "local"
-            if active.status == "waiting_input" and locked:
-                return await self.apply(claim, access, request, stop, Candidate(binding, active))
-            if active.status in ("active", "completed") and (
-                locked and (active.status != "completed" or binding.spec.context_scope == "local")
-            ):
+                return await self.classify(claim, access, request, active)
+            if binding and (active.affinity == "sticky" or binding.spec.context_scope == "local"):
                 if request.text:
-                    return await self.apply(claim, access, request, stop, Candidate(binding, active))
+                    return await self.apply(claim, access, request, Candidate(binding, active))
                 if not compatible(binding, request):
                     return DispatchResult("incompatible", msg.file.incompatible())
                 self.prompts.remember(claim, "files", request)
                 return DispatchResult("clarify", msg.file.clarify())
-        return await self.classify(claim, access, request, stop, active)
+        return await self.classify(claim, access, request, active)
 
-    async def classify(self, claim, access, request, stop, active, *, fresh=False):
+    async def classify(self, claim, access, request, active):
         bindings = {b.spec.route_id: b async for b in self.routing.eligible(access, request)}
         if not bindings:
             emit("candidates", "filtered", routes=[], count=0)
@@ -243,50 +174,32 @@ class TurnController:
             if not request.text:
                 return DispatchResult("incompatible", msg.file.unsupported())
             return DispatchResult("no_match", msg.route.no_match())
-        if request.ambient and not request.text and not self.routing.uses_images(request):
+        if request.ambient and not request.text and not self.routing.uses_images(request) and not request.selection:
             return DispatchResult.ignored("ambient_unverified_attachment")
-        paused = await self.routing.resumable(claim, bindings) if not fresh and claim.turn.seq > 1 else []
-        if not request.text and not fresh and not request.ambient:
-            kinds = {a.kind for a in request.attachments}
-            matches = [c for c in paused if kinds.intersection(expected(c.task))]
-            if (
-                active
-                and active.status == "waiting_input"
-                and active.route in bindings
-                and kinds.intersection(expected(active))
-            ):
-                matches.insert(0, Candidate(bindings[active.route], active))
-            if matches:
-                emit(
-                    "candidates",
-                    "attachment",
-                    routes=sorted({c.binding.spec.route_id for c in matches}),
-                    count=len(matches),
-                )
-            if len(matches) == 1:
-                return await self.apply(claim, access, request, stop, matches[0])
-            if matches:
-                return await self.clarify(claim, access, request, matches)
-            if not self.routing.uses_images(request):
-                self.prompts.remember(claim, "files", request)
-                return DispatchResult("clarify", msg.file.clarify())
-        decision, candidates = await self.routing.resolve(claim, access, request, active, bindings, paused)
+        if not request.text and not request.ambient and not self.routing.uses_images(request):
+            self.prompts.remember(claim, "files", request)
+            return DispatchResult("clarify", msg.file.clarify())
+        if selected := request.selection:
+            binding = selected.binding
+            if bindings.get(binding.spec.route_id) is not binding:
+                return DispatchResult.ignored("stale_plan")
+            if selected.task:
+                if (
+                    not active
+                    or active.id != selected.task.id
+                    or active.details.get("seq") != selected.task.details.get("seq")
+                    or not access.owns(active)
+                ):
+                    return DispatchResult.ignored("stale_plan")
+                selected = Candidate(binding, active)
+            return await self.apply(claim, access, request, selected, source="batch")
+        decision, candidates = await self.routing.resolve(claim, access, request, active, bindings)
         if decision.status == "no_match":
             return DispatchResult("no_match", msg.route.no_match())
         if decision.status == "ambiguous":
             return await self.clarify(claim, access, request, [candidates[k] for k in decision.alternatives])
         selected = candidates[decision.key]
-        if selected.action == "resume":
-            # Different private IDs may have identical public descriptions.
-            option = selected.option(shared=access.policy.shared)
-            same = [
-                c
-                for c in candidates.values()
-                if c.binding is selected.binding and c.option(shared=access.policy.shared) == option
-            ]
-            if len(same) > 1:
-                return await self.clarify(claim, access, request, same)
-        return await self.apply(claim, access, request, stop, selected, confirmed=fresh, source="extension")
+        return await self.apply(claim, access, request, selected, source="extension")
 
     async def clarify(self, claim, access, request, candidates):
         if request.ambient:
@@ -299,32 +212,12 @@ class TurnController:
             await check(access, candidate.binding, candidate.task, event=request.event)
             choices[str(i)] = candidate.reference
             label = msg.prompt.create() if not candidate.task else msg.prompt.continue_()
-            name = candidate.binding.spec.route_id
-            if candidate.action == "resume":
-                name += f" ({candidate.task.id[:10]})"
-            labels.append(f"{i}. {label} {name}")
+            labels.append(f"{i}. {label} {candidate.binding.spec.route_id}")
         self.prompts.remember(claim, "ambiguity", request, choices=choices)
         return DispatchResult("ambiguous", msg.prompt.choose() + "\n" + "\n".join(labels))
 
-    async def apply(self, claim, access, request, stop, selected, *, confirmed=False, source="continuation"):
-        task, binding = selected.task, selected.binding
-        switching = (
-            selected.action != "continue" and claim.active and not claim.pause and claim.active.status != "completed"
-        )
-        if request.ambient and switching:
-            return DispatchResult.ignored("ambient_switch")
-        if access.policy.shared:
-            if switching and not access.owns(claim.active):
-                return DispatchResult("denied", msg.route.denied())
-            if selected.action == "resume" and not access.owns(task):
-                return DispatchResult("denied", msg.route.denied())
-        if task and self.store.now() - task.updated >= min(
-            self.store.retention,
-            (FOLLOWUP_TTL if task.status == "completed" else TASK_TTL),
-        ):
+    async def apply(self, claim, access, request, selected, *, source="continuation"):
+        task = selected.task
+        if task and self.store.now() - task.updated >= min(self.store.retention, FOLLOWUP_TTL):
             return DispatchResult("expired", msg.prompt.changed())
-        if switching and not confirmed and self.config.strategy_router_confirm_switch:
-            await check(access, binding, task, event=request.event)
-            self.prompts.remember(claim, "switch", request, choice=selected.reference)
-            return DispatchResult("confirm", msg.prompt.switch(route=binding.spec.route_id))
-        return await self.executor.execute(claim, access, request, stop, selected, rerouted=confirmed, source=source)
+        return await self.executor.prepare(claim, access, request, selected, source=source)

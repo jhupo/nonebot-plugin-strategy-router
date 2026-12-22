@@ -8,13 +8,8 @@ from nonebot.matcher import Matcher, current_event, current_matcher, matchers
 from nonebot.message import handle_event
 from nonebot.params import Depends, EventMessage, EventPlainText
 from nonebot.typing import T_State
-from uniperm import grant_subject, require_perm, revoke_subject
 
-from nonebot_plugin_strategy_router import (
-    RouteContext,
-    RouteResult,
-    on_route,
-)
+from nonebot_plugin_strategy_router import RouteContext, on_route
 
 
 @pytest.fixture
@@ -59,6 +54,7 @@ async def test_native_handler_chain(routed, bot, event):
         demo.handle()(unreachable)
     original = event([MessageSegment.text("  demo\n"), MessageSegment("file", {"name": "a", "file_id": "test"})])
     await handle_event(bot, original)
+    await asyncio.gather(*tuple(router._running_handlers))
     assert len(seen) == 4 and seen[0] == "open" and seen[3] == "close"
     sender, incoming, local, state = seen[1]
     message, cached, text, ctx, shared = seen[2]
@@ -66,29 +62,7 @@ async def test_native_handler_chain(routed, bot, event):
     assert message is cached is original.message and state is shared
     assert text == original.get_plaintext() and ctx.text == "demo"
     assert ctx.attachments[0].segment is message[1]
-    bot.send.assert_awaited_once_with(original, "Received 2 segments")
-
-
-async def test_host_owns_deferred_reply(routed, bot, event):
-    demo, router = routed
-
-    @demo.handle()
-    async def handle(matcher: Matcher, event: Event):
-        if event.get_plaintext() == "silent":
-            return
-        if event.get_plaintext() == "segment":
-            await matcher.finish(MessageSegment.text("one"))
-        await demo.send(event.get_message())
-        await demo.finish()
-
-    router.registry.freeze()
-    original = event("demo")
-    result = await router.dispatch(bot, original)
-    assert result.status == "done" and result.message is original.message
-    silent = await router.dispatch(bot, event("silent"), send=True)
-    assert silent.status == "done" and silent.message is None
-    assert str((await router.dispatch(bot, event("segment"))).message) == "one"
-    bot.send.assert_not_awaited()
+    assert bot.send.await_args.kwargs["message"] == "Received 2 segments"
 
 
 async def test_isolated_matchers(routed, bot, event):
@@ -107,42 +81,9 @@ async def test_isolated_matchers(routed, bot, event):
         router.dispatch(bot, event("first", user=101)),
         router.dispatch(bot, event("second", user=102)),
     )
-    assert [r.message for r in results] == ["first", "second"]
-    bot.send.assert_not_awaited()
-
-
-async def test_cancel_discards_staged_reply(routed, bot, event):
-    demo, router = routed
-    started = asyncio.Event()
-
-    @demo.handle()
-    async def handle():
-        await demo.send("stale")
-        started.set()
-        await asyncio.Event().wait()
-
-    router.registry.freeze()
-    pending = asyncio.create_task(router.dispatch(bot, event(), send=True))
-    await asyncio.wait_for(started.wait(), 3)
-    await router.dispatch(bot, event("cancel"), operation="cancel")
-    assert (await pending).status == "cancelled"
-    bot.send.assert_not_awaited()
-
-
-async def test_revocation_discards_finish(routed, bot, event):
-    demo, router = routed
-    demo.permission = require_perm("router.use")
-    await grant_subject("default", "router.use")
-
-    @demo.handle()
-    async def handle():
-        await revoke_subject("default", "router.use")
-        await demo.finish("private result")
-
-    router.registry.freeze()
-    result = await router.dispatch(bot, event(user=103), send=True)
-    assert result.status == "denied"
-    assert bot.send.await_count == 1 and bot.send.await_args.args[1] != "private result"
+    assert [r.status for r in results] == ["dispatched", "dispatched"]
+    await asyncio.gather(*tuple(router._running_handlers))
+    assert sorted(call.kwargs["message"] for call in bot.send.await_args_list) == ["first", "second"]
 
 
 async def test_finish_inside_dependency(routed, bot, event):
@@ -158,37 +99,6 @@ async def test_finish_inside_dependency(routed, bot, event):
 
     router.registry.freeze()
     result = await router.dispatch(bot, event())
-    assert not called and result.status == "done" and result.message == "stop"
-    bot.send.assert_not_awaited()
-
-
-async def test_typed_legacy_result_stops_chain(routed, bot, event):
-    demo, router = routed
-
-    @demo.handle()
-    async def handle(message: Annotated[Message, EventMessage()], *, ctx: RouteContext):
-        assert message is original.message
-        return RouteResult(ctx.text, "need_input", missing=("city",))
-
-    @demo.handle()
-    async def unreachable():
-        raise AssertionError
-
-    router.registry.freeze()
-    original = event("  demo  ")
-    result = await router.dispatch(bot, original)
-    assert result.status == "need_input" and result.message == "demo"
-
-
-async def test_duplicate_replies_are_not_sent(routed, bot, event):
-    demo, router = routed
-
-    @demo.handle()
-    async def handle():
-        await demo.send("first")
-        await demo.finish("second")
-
-    router.registry.freeze()
-    result = await router.dispatch(bot, event())
-    assert result.status == "failed"
-    bot.send.assert_not_awaited()
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(router._running_handlers))
+    assert not called and bot.send.await_args.kwargs["message"] == "stop"

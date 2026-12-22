@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 from dataclasses import replace
 
 from nonebot.adapters import Bot, Event
@@ -7,18 +8,19 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..errors import ExtensionError, Rejected, StaleTurn
 from ..i18n import msg, t
-from ..runtime.delivery import deliver
 from ..runtime.log import emit, received, timed, trace_dispatch
 from ..runtime.scheduler import Scheduler
-from ..storage.event import encode
+from ..storage import queue
+from ..storage.event import encode, plain_event
 from ..storage.models import Conversation
 from ..storage.tasks import has_work
 from ..types import DispatchResult
+from .batch import DEADLINE, Windows
 from .binding import Access
+from .confirmation import PendingPrompts
 from .context import capture
 from .controller import TurnController
 from .selector import RouteSelector
-from .task import TaskService
 
 
 class Router:
@@ -28,18 +30,111 @@ class Router:
         self.extension = extension
         self.store = store
         self.scheduler = Scheduler(store)
-
-        self.tasks = TaskService(store, registry, self.scheduler)
-        self.controller = TurnController(RouteSelector(registry, extension, store, self.tasks.interactions), self.tasks)
+        self.prompts = PendingPrompts(store)
+        self.controller = TurnController(RouteSelector(registry, extension, store), self.prompts)
         self.recovery = None
+        self.windows = Windows(self)
+        self._running_handlers: set[asyncio.Task] = set()
+        self._cleanup_tasks: set[asyncio.Task] = set()
+        self._closing = False
+
+    def _schedule_cleanup(self, stack, *, route_id: str, turn_id: str) -> None:
+        async def close_stack() -> None:
+            try:
+                await stack.aclose()
+            except Exception as exc:
+                emit(
+                    "handler",
+                    "cleanup_failed",
+                    level="ERROR",
+                    route=route_id,
+                    turn_id=turn_id,
+                    error=type(exc).__name__,
+                )
+
+        with suppress(RuntimeError):
+            cleanup = asyncio.get_running_loop().create_task(close_stack())
+            self._cleanup_tasks.add(cleanup)
+            cleanup.add_done_callback(self._cleanup_tasks.discard)
+
+    def _spawn_handler(self, prepared) -> asyncio.Task:
+        started = False
+
+        async def runner() -> None:
+            nonlocal started
+            started = True
+            try:
+                with timed(
+                    "handler",
+                    route=prepared.route_id,
+                    action=prepared.action,
+                    task_id=prepared.task_id,
+                    turn_id=prepared.turn_id,
+                ) as fields:
+                    await prepared.matcher.execute(
+                        prepared.bot,
+                        prepared.event,
+                        prepared.context,
+                        prepared.stack,
+                        prepared.cache,
+                    )
+                    fields["result"] = "done"
+            except asyncio.CancelledError:
+                emit("handler", "cancelled", route=prepared.route_id, turn_id=prepared.turn_id)
+                raise
+            except Exception as exc:
+                emit(
+                    "handler",
+                    "failed",
+                    level="ERROR",
+                    route=prepared.route_id,
+                    turn_id=prepared.turn_id,
+                    error=type(exc).__name__,
+                )
+            finally:
+                try:
+                    await asyncio.shield(prepared.stack.aclose())
+                except Exception as exc:
+                    emit(
+                        "handler",
+                        "cleanup_failed",
+                        level="ERROR",
+                        route=prepared.route_id,
+                        turn_id=prepared.turn_id,
+                        error=type(exc).__name__,
+                    )
+
+        task = asyncio.create_task(runner(), name=f"strategy-router:{prepared.route_id}:{prepared.turn_id[:8]}")
+        self._running_handlers.add(task)
+
+        def on_done(done_task: asyncio.Task) -> None:
+            self._running_handlers.discard(done_task)
+            if not started:
+                self._schedule_cleanup(prepared.stack, route_id=prepared.route_id, turn_id=prepared.turn_id)
+            if not done_task.cancelled():
+                with suppress(Exception):
+                    done_task.exception()
+
+        task.add_done_callback(on_done)
+        return task
 
     async def aclose(self):
-        if self.scheduler.closed:
+        if self._closing:
             return
+        self._closing = True
+        self.scheduler.closed = True
         if self.recovery:
             self.recovery.cancel()
             await asyncio.gather(self.recovery, return_exceptions=True)
+        await self.windows.close()
         await self.scheduler.close()
+        if self._running_handlers:
+            handlers = tuple(self._running_handlers)
+            for task in handlers:
+                task.cancel()
+            await asyncio.gather(*handlers, return_exceptions=True)
+        while self._cleanup_tasks:
+            await asyncio.gather(*tuple(self._cleanup_tasks), return_exceptions=True)
         await self.extension.on_shutdown()
 
     async def list_routes(self, bot, event):
@@ -51,6 +146,15 @@ class Router:
         except Exception as exc:
             emit("list_routes", "failed", error=type(exc).__name__, level="ERROR")
             return ()
+
+    async def _cancel_pending(self, access):
+        turn = await queue.admit(self.store, access.identity, cancel_current=True, access=access)
+        emit("admission", "allowed", turn_id=turn.id, operation="cancel")
+        self.scheduler.interrupt(turn)
+        self.prompts.discard(turn.scope, turn.epoch + int(access.identity.shared and not access.identity.admin))
+        if turn.status == "idle":
+            return DispatchResult("idle", msg.task.idle()), turn.seq
+        return DispatchResult("cancelled", msg.task.cancelled()), turn.seq
 
     @trace_dispatch
     async def dispatch(
@@ -68,10 +172,12 @@ class Router:
         automatic=False,
         state=None,
     ):
-        if not self.config.strategy_router_enabled or self.scheduler.closed:
+        if not self.config.strategy_router_enabled or self.scheduler.closed or self._closing:
             received(bot, event)
             emit("admission", "disabled", reason="closed" if self.scheduler.closed else "disabled")
             return DispatchResult("disabled", accepted=False)
+        arrival = asyncio.get_running_loop().time()
+        position = next(self.windows.sequence)
         ambient = False
         try:
             ambient = (
@@ -92,6 +198,7 @@ class Router:
                 "resolved",
                 groups=list(policy.groups),
                 trigger=policy.trigger,
+                batch=policy.batch,
                 mode="direct" if policy.direct else "auto",
                 conversation=policy.conversation,
                 turn_id=identity.event_key,
@@ -145,12 +252,18 @@ class Router:
                 send = False
             await self.store.ensure(access.source.namespace)
             if operation == "cancel":
-                return await self.tasks.cancel(access)
+                result, before = await self._cancel_pending(access)
+                await self.windows.interrupt(identity, before)
+                return result
+            batching = ambient and not replay and policy.batch != "off" and not policy.direct
             payload = encode(
                 bot,
                 event,
                 request,
-                self.config.strategy_router_persist_events and send and identity.stable and not (operation or choice),
+                self.config.strategy_router_persist_events
+                and send
+                and identity.stable
+                and not (operation or choice or (batching and not plain_event(event))),
             )
 
             if payload and event_id is not None:
@@ -160,21 +273,14 @@ class Router:
             if access.policy.conversation != "personal":
                 await self.store.ensure(access.policy.history)
 
-            async def execute(claim, stop):
-                claim.access = access
-                before = claim.pending
-                try:
-                    return await self._execute(claim, stop, access, request, payload, send)
-                finally:
-                    if not claim.committed:
-                        self.controller.prompts.rollback(claim, before)
+            if batching:
+                if identity.stable:
+                    return await self.windows.submit(access, request, payload, send, arrival, position)
+                emit("batch", "bypass", reason="unstable_id")
+            if not ambient and not replay:
+                self.windows.expedite(identity)
+            return await self.run(access, request, payload, send, replay=replay)
 
-            result = await self.scheduler.run(identity, execute, payload=payload, replay=replay)
-            if ambient and not result.turn_id:
-                return replace(result, message=None, accepted=False)
-            if result.status == "timeout" and not result.turn_id and result.message and send:
-                return await self.respond(bot, event, result, send)
-            return result
         except Rejected as exc:
             emit("admission", exc.status, reason=exc.key or exc.status, level="WARNING")
             if ambient:
@@ -202,11 +308,45 @@ class Router:
             emit("failure", type(exc).__name__, level="ERROR")
             return DispatchResult("unavailable", accepted=not ambient)
 
-    async def _execute(self, claim, stop, access, request, payload, send):
+    async def run(self, access, request, payload, send, *, replay=None, planned=None, members=()):
+        identity = access.identity
+        ambient = request.ambient
+        bot, event = access.bot, access.event
+
+        async def execute(claim, stop):
+            claim.access = access
+            claim.members = members
+            before = claim.pending
+            try:
+                return await self._execute(claim, stop, access, request, send)
+            finally:
+                if not claim.committed:
+                    self.prompts.rollback(claim, before)
+                if claim.prepared is not None:
+                    prepared = claim.prepared
+                    claim.prepared = None
+                    with suppress(Exception):
+                        await prepared.stack.aclose()
+
+        result = await self.scheduler.run(
+            identity,
+            execute,
+            payload=payload,
+            replay=replay,
+            planned=planned,
+            deadline=min(i.start for i in members) + DEADLINE if planned else None,
+        )
+        if ambient and not result.turn_id:
+            return replace(result, message=None, accepted=False)
+        if result.status == "timeout" and not result.turn_id and result.message and send:
+            return await self.respond(bot, event, result, send)
+        return result
+
+    async def _execute(self, claim, stop, access, request, send):
         pending_before = claim.pending
         try:
-            async with access.matches.stack:
-                result = await self.controller.handle(claim, access, request, stop)
+            async with access.matches:
+                result = await self.controller.handle(claim, access, request)
         except StaleTurn:
             raise
         except Rejected as exc:
@@ -232,15 +372,17 @@ class Router:
         result = replace(result, turn_id=claim.turn.id)
         new_prompt = claim.pending and (not pending_before or pending_before["token"] != claim.pending["token"])
         if new_prompt and result.status not in {"confirm", "ambiguous", "clarify"}:
-            # A rule dependency may fail on exit after a prompt was staged.
-            self.controller.prompts.rollback(claim, pending_before)
+            self.prompts.rollback(claim, pending_before)
+            new_prompt = False
         elif new_prompt and send:
-            claim.pending = {**claim.pending, "ready": False, "prompt": claim.turn.id}
-        if result.status in ("failed", "denied", "unavailable", "timeout"):
-            claim.task = claim.history = claim.interaction = None
-            claim.clear = claim.pause = False
-        if claim.task and claim.task.status == "waiting_input" and result.message is not None and send:
-            claim.task.details = {**claim.task.details, "prompt": claim.turn.id}
+            claim.pending = {**claim.pending, "ready": False}
+        if result.status in ("review", "failed", "denied", "unavailable", "timeout"):
+            claim.task = claim.history = None
+            claim.clear = False
+            if claim.prepared is not None:
+                prepared = claim.prepared
+                claim.prepared = None
+                await prepared.stack.aclose()
         if (
             claim.pending
             and claim.pending.get("actor") == access.source.actor
@@ -248,9 +390,9 @@ class Router:
         ):
             result = replace(result, token=claim.pending["token"])
         with timed("storage", step="commit", level="DEBUG", turn_id=claim.turn.id) as log:
-            await self.store.commit(claim, result, deliver=send, target=payload)
+            await self.store.commit(claim, result)
             log["result"] = "committed"
-        if claim.task or claim.clear or claim.pause or claim.forget:
+        if claim.task or claim.clear or claim.forget:
             emit(
                 "task",
                 "committed",
@@ -259,7 +401,6 @@ class Router:
                 task_id=claim.task.id if claim.task else None,
                 status=claim.task.status if claim.task else None,
                 clear=claim.clear,
-                pause=claim.pause,
                 forget=claim.forget,
             )
         if (claim.pending or {}).get("token") != (pending_before or {}).get("token"):
@@ -269,18 +410,32 @@ class Router:
                 turn_id=claim.turn.id,
                 kind=(claim.pending or pending_before).get("kind", "expired"),
             )
-        self.tasks.interactions.committed(claim)
-        self.controller.prompts.committed(claim, pending_before)
+        self.prompts.committed(claim, pending_before)
+        if claim.prepared is not None:
+            for member in claim.members:
+                member.started = True
+            prepared = claim.prepared
+            claim.prepared = None
+            self._spawn_handler(prepared)
+            return result
         if send and result.message is not None:
-            await self.store.verify(claim)
-
-            async def sender(message):
-                if not await access.can_deliver(self.registry, result.route_id):
-                    raise StaleTurn
-                return await access.bot.send(access.event, message)
-
-            status = await deliver(self.store, claim.turn.id, sender, result.message)
-            result = replace(result, delivery=status)
+            token = claim.pending["token"] if new_prompt and claim.pending else None
+            version = claim.pending["version"] if new_prompt and claim.pending else None
+            try:
+                sent = await self.respond(access.bot, access.event, result, True)
+            except BaseException:
+                if token is not None:
+                    self.prompts.saved.pop((claim.scope, claim.turn.epoch, token), None)
+                    with suppress(Exception):
+                        await asyncio.shield(self.store.expire_prompt(claim.scope, claim.turn.epoch, token, version))
+                raise
+            if token is not None:
+                if sent.status == "delivery_unknown":
+                    self.prompts.saved.pop((claim.scope, claim.turn.epoch, token), None)
+                    await self.store.expire_prompt(claim.scope, claim.turn.epoch, token, version)
+                else:
+                    await self.store.activate_prompt(claim.scope, claim.turn.epoch, token, version)
+            return sent
         return result
 
     async def respond(self, bot, event, result, send):
@@ -290,9 +445,8 @@ class Router:
                     await bot.send(event, result.message)
                 except Exception as exc:
                     log.update(result="unknown", level="WARNING", error=type(exc).__name__)
-                    return replace(result, status="delivery_unknown", delivery="unknown")
+                    return replace(result, status="delivery_unknown")
                 log["result"] = "sent"
-            return replace(result, delivery="sent")
         return result
 
 
@@ -306,7 +460,7 @@ async def dispatch(
     choice: tuple[str, str | int] | None = None,
     state: T_State | None = None,
 ) -> DispatchResult:
-    """Submit a trusted native event. By default the host owns the reply."""
+    """Submit a trusted native event. Control prompts are sent when send=True; business replies use native send."""
     from ..lifecycle import runtime
 
     if runtime is None:
@@ -320,6 +474,29 @@ async def dispatch(
         choice=choice,
         state=state,
     )
+
+
+async def invalidate_message(bot: Bot, event: Event, *, event_id: str | None = None) -> bool:
+    """Withdraw a buffered message using its original author, scene and stable ID."""
+    from ..lifecycle import runtime
+    from ..storage.batch import withdraw
+    from .scope import Source, digest, message_id
+
+    if runtime is None:
+        return False
+    mid = event_id if event_id is not None else message_id(bot, event)
+    if mid is None:
+        return False
+    source = await Source.resolve(runtime.config.strategy_router_tenant, bot, event, kind="message")
+    if not source:
+        return False
+    key = digest(source.namespace, source.thread, source.actor, "id", mid)
+    if not await withdraw(runtime.store, key):
+        return False
+    if entry := runtime.windows.pending.get(key):
+        await runtime.windows.drop([entry], "withdrawn")
+    emit("batch", "withdrawn", turn_id=key)
+    return True
 
 
 async def list_routes(bot: Bot, event: Event):
@@ -338,19 +515,6 @@ async def _access(bot, event):
     access = Access(bot, event, runtime.store)
     if await access.authenticate():
         return runtime, access
-    return None
-
-
-async def list_tasks(bot: Bot, event: Event):
-    if pair := await _access(bot, event):
-        return await pair[0].tasks.visible(pair[1])
-    return ()
-
-
-async def get_active_task(bot: Bot, event: Event):
-    if pair := await _access(bot, event):
-        tasks = await pair[0].tasks.visible(pair[1], active=True)
-        return tasks[0] if tasks else None
     return None
 
 
@@ -377,17 +541,11 @@ async def _operate(bot, event, operation, argument="", choice=None):
     return await runtime.dispatch(bot, event, operation=operation, argument=argument, choice=choice)
 
 
-async def cancel_task(bot: Bot, event: Event):
+async def cancel_pending(bot: Bot, event: Event):
+    """Cancel pending un-dispatched routing turns, buffered batch messages and confirmation prompts."""
     return await _operate(bot, event, "cancel")
 
 
-async def pause_task(bot: Bot, event: Event):
-    return await _operate(bot, event, "pause")
-
-
-async def resume_task(bot: Bot, event: Event, task_id: str):
-    return await _operate(bot, event, "resume", task_id)
-
-
-async def forget_tasks(bot: Bot, event: Event, *, token: str | None = None):
+async def forget_history(bot: Bot, event: Event, *, token: str | None = None):
+    """Erase routing history and active follow-up pointers for the current conversation."""
     return await _operate(bot, event, "forget", choice=(token, "confirm") if token is not None else None)

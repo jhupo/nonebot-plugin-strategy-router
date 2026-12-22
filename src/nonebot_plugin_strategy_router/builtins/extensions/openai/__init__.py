@@ -3,14 +3,15 @@ from base64 import b64encode
 import httpx
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError
 
+from ....batch import BatchDecision, BatchRequest
 from ....config import plugin_config
 from ....errors import ExtensionError
-from ....extension import Extension
+from ....extension import BatchExtension
 from ....types import RouteDecision, RouteRequest
 from .. import RequestBudget, instructions
 
 
-class OpenAIExtension(Extension):
+class OpenAIExtension(BatchExtension):
     supports_images = True
 
     def __init__(self, config=None, *, transport=None):
@@ -22,6 +23,7 @@ class OpenAIExtension(Extension):
             raise ExtensionError("OpenAI requires a model and STRATEGY_ROUTER_KEY")
         self.effort = cfg.strategy_router_reasoning_effort
         self.prompt = instructions(__package__)
+        self.batch_prompt = instructions(__package__, "batch.md")
         self.client = AsyncOpenAI(
             api_key=cfg.strategy_router_key.get_secret_value(),
             base_url=str(cfg.strategy_router_baseurl or "https://api.openai.com/v1"),
@@ -41,12 +43,23 @@ class OpenAIExtension(Extension):
         schema["properties"]["key"] = {"anyOf": [{"type": "string", "enum": keys}, {"type": "null"}]}
         schema["properties"]["alternatives"]["items"]["enum"] = keys
         fmt = {"type": "json_schema", "name": "route_decision", "strict": True, "schema": schema}
+        return await self._respond(request, fmt, self.prompt, RouteDecision)
+
+    async def select_batch(self, request: BatchRequest) -> BatchDecision:
+        schema = BatchDecision.model_json_schema()
+        schema["$defs"]["BatchSelection"]["properties"]["key"]["enum"] = list(request.candidates)
+        fmt = {"type": "json_schema", "name": "batch_decision", "strict": True, "schema": schema}
+        return await self._respond(request, fmt, self.batch_prompt, BatchDecision)
+
+    async def _respond(self, request, fmt, prompt, output):
         extra = {"reasoning": {"effort": self.effort}} if self.effort else {}
 
         payload = request.model_dump_json()
         if request.images:
             content = [{"type": "input_text", "text": payload}]
-            for mime, data in request.images:
+            for *labels, mime, data in request.images:
+                if labels:
+                    content.append({"type": "input_text", "text": labels[0]})
                 url = f"data:{mime};base64,{b64encode(data).decode('ascii')}"
                 content.append({"type": "input_image", "image_url": url, "detail": "auto"})
             payload = [{"role": "user", "content": content}]
@@ -55,7 +68,7 @@ class OpenAIExtension(Extension):
             try:
                 return await self.client.responses.create(
                     model=self.model,
-                    instructions=self.prompt,
+                    instructions=prompt,
                     input=payload,
                     text={"format": fmt},
                     store=False,
@@ -85,7 +98,7 @@ class OpenAIExtension(Extension):
                 or messages[0].content[0].type != "output_text"
             ):
                 raise ValueError
-            return RouteDecision.model_validate_json(response.output_text, strict=True)
+            return output.model_validate_json(response.output_text, strict=True)
         except (ValueError, TypeError, AttributeError):
             raise ExtensionError("Invalid Responses decision") from None
 

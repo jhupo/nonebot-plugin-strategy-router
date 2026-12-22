@@ -24,21 +24,17 @@ async def test_shared_prompt_input_and_output():
     def respond(req):
         requests.append(json.loads(req.content))
         if req.url.host == "api.typesafe.ai":
+            answers = {"fits": {"type": "noul", "noul": 0.9}}
+            if "route" in requests[-1]["questions"]:
+                answers["route"] = {
+                    "type": "choice",
+                    "confidence": 0.9,
+                    "choice": "c2",
+                    "probabilities": {"c1": 0.1, "c2": 0.9},
+                }
             return httpx2.Response(
                 200,
-                json={
-                    "usage": {},
-                    "model": "test",
-                    "answers": {
-                        "fits": {"type": "noul", "noul": 0.9},
-                        "route": {
-                            "type": "choice",
-                            "confidence": 0.9,
-                            "choice": "c2",
-                            "probabilities": {"c1": 0.1, "c2": 0.9},
-                        },
-                    },
-                },
+                json={"usage": {}, "model": "test", "answers": answers},
             )
         content = {"type": "output_text", "text": RouteDecision.matched("c2").model_dump_json()}
         return httpx.Response(
@@ -53,12 +49,11 @@ async def test_shared_prompt_input_and_output():
         text="compare with yesterday",
         attachments=("file",),
         summary="sales",
-        question="Which day?",
-        status="waiting_input",
+        status="completed",
         history=(RouteTurn(text="preview", reply="Which day?"),),
     )
     options = {
-        "c1": RouteCandidate(group="g1", description="weather", action="resume", summary="Paris forecast"),
+        "c1": RouteCandidate(group="g1", description="weather", action="new", summary="Paris forecast"),
         "c2": RouteCandidate(group="g2", description="sales", action="continue"),
     }
     for backend, cls in (("openai", OpenAIExtension), ("jev", JevExtension)):
@@ -74,11 +69,11 @@ async def test_shared_prompt_input_and_output():
             assert await provider.select(RouteRequest(state=state, candidates=options)) == RouteDecision.matched("c2")
         finally:
             await provider.on_shutdown()
-    openai, jev = requests
+    openai, *_, jev = requests
     assert "history" not in json.loads(jev["state"])["state"]
     wire = json.loads(openai["input"])
     assert wire["state"]["history"] == [{"text": "preview", "reply": "Which day?"}]
-    assert wire["candidates"]["c1"]["action"] == "resume"
+    assert wire["candidates"]["c1"]["action"] == "new"
     assert wire["candidates"]["c2"]["action"] == "continue"
     assert "continuation" not in wire["candidates"]["c2"]
     assert RouteRequest.model_validate_json(openai["input"]) == RouteRequest(state=state, candidates=options)

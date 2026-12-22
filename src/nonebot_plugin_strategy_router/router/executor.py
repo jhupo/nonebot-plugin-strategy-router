@@ -1,20 +1,35 @@
-"""Invoke the selected local handler and stage its validated result."""
+"""Prepare a validated local matcher and hand off its isolated resources for background execution."""
 
-import asyncio
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from time import monotonic
 from uuid import uuid4
 
-from nonebot.adapters import Message
+from nonebot.adapters import Bot, Event
 
 from ..errors import Rejected
-from ..i18n import msg
-from ..runtime.log import emit, timed
+from ..matcher import RouteMatcher
+from ..runtime.log import emit
 from ..storage.models import Task
 from ..storage.tasks import history as history_for
 from ..storage.tasks import scene_window
-from ..types import DispatchResult, RouteContext, RouteResult
-from .context import ATTACHMENT_KINDS, expected, expired
+from ..types import DispatchResult, RouteContext, RouteMessage
+from .context import expired
 from .selector import compatible
+
+
+@dataclass(slots=True)
+class PreparedDispatch:
+    matcher: RouteMatcher
+    bot: Bot
+    event: Event
+    context: RouteContext
+    stack: AsyncExitStack
+    cache: dict
+    route_id: str
+    task_id: str | None
+    turn_id: str
+    action: str
 
 
 async def check(access, binding, task=None, *, event=None):
@@ -24,47 +39,12 @@ async def check(access, binding, task=None, *, event=None):
         raise Rejected("denied", "route.denied")
 
 
-async def invoke(matcher, bot, request, ctx, stack, cache):
-    binding = type(matcher)
-    async with asyncio.timeout(binding.spec.timeout) as deadline:
-        try:
-            # Close rule and handler dependencies before staging any task or reply.
-            async with stack.pop_all() as resources:
-                result = await matcher.execute(bot, request.event, ctx, resources, cache)
-        except Exception as exc:
-            # A handler exception is never a router command or a user-facing error.
-            raise RuntimeError("Route handler failed") from exc
-    if deadline.expired():
-        raise TimeoutError
-    if not matcher.handled and result is None:
-        raise Rejected("no_match", "route.no_match")
-    if matcher.waiting:
-        if request.notice or isinstance(result, RouteResult):
-            raise ValueError("Invalid native suspension")
-        return RouteResult(result, "need_input", question=result if isinstance(result, str) else "")
-    if result is None or isinstance(result, (str, Message)):
-        result = RouteResult(result)
-    if not isinstance(result, RouteResult):
-        raise TypeError("Expected RouteResult, Message or str")
-    if result.status == "need_input" and (not result.missing or not result.message):
-        raise ValueError("Missing input fields or prompt")
-    if result.status == "need_input" and ATTACHMENT_KINDS.intersection(result.missing) - binding.spec.accepts:
-        raise ValueError("Cannot request an attachment the route does not accept")
-    if result.status == "working" and binding.spec.affinity == "none":
-        raise ValueError("An unbound route must complete or ask for input")
-    if request.notice and result.status not in ("done", "failed"):
-        raise ValueError("Notices cannot create tasks")
-    return result
-
-
 class RouteExecutor:
-    def __init__(self, store, interactions, prompts, registry):
+    def __init__(self, store, registry):
         self.registry = registry
         self.store = store
-        self.interactions = interactions
-        self.prompts = prompts
 
-    async def execute(self, claim, access, request, stop, selected, *, source, rerouted=False):
+    async def prepare(self, claim, access, request, selected, *, source):
         binding, task = selected.binding, selected.task
         await check(access, binding, task, event=request.event)
         spec = binding.spec
@@ -72,17 +52,7 @@ class RouteExecutor:
             raise Rejected("expired", "file.expired")
         if not compatible(binding, request):
             raise Rejected("incompatible", "route.incompatible")
-        if task and not (request.ambient and access.policy.direct):
-            local = binding()
-            if task.details.get("native"):
-                if task.details.get("waiter") != access.source.actor:
-                    raise Rejected("denied", "route.denied")
-                self.interactions.restore(task, local)
-            request.ensure_prefix(access.bot)
-            local.state.update(request.state)
-            match = local, {}
-        else:
-            match = await access.matches.get(binding, request)
+        match = await access.matches.get(binding, request)
         if source != "extension":
             emit(
                 "decision",
@@ -94,18 +64,6 @@ class RouteExecutor:
             )
         if match is None:
             raise Rejected("no_match", "route.no_match")
-        if (needs := expected(task)) and not set(needs).intersection(a.kind for a in request.attachments):
-            if request.ambient:
-                return DispatchResult.ignored("ambient_missing_attachment")
-            # No handler will run. Finish rule cleanup before changing task ownership.
-            await access.matches.stack.aclose()
-            await check(access, binding, task, event=request.event)
-            if task.status == "suspended":
-                task.status = "waiting_input"
-                task.updated = self.store.now()
-                claim.task = task
-                claim.clear = False
-            return DispatchResult("need_input", msg.file.missing(), task.route, task.id)
         matcher, cache = match
         details = task.details if task else {}
         task_id = task.id if task else uuid4().hex
@@ -132,69 +90,45 @@ class RouteExecutor:
             task_id=task_id,
             turn_id=claim.turn.id,
             history=history,
-            missing=tuple(details.get("missing", ())),
             attachments=request.attachments,
-            cancelled=stop,
-            resume_ref=details.get("resume_ref"),
             summary=details.get("summary", ""),
             text=request.text,
+            messages=request.messages
+            or (() if request.notice else (RouteMessage(request.event, request.text, request.attachments),)),
             scene_history=scene_history,
         )
         if not binding.with_context and any(a.previous for a in request.attachments):
             raise Rejected("incompatible", "file.same_message")
-        await self.store.verify(claim, route=spec.route_id)
-        try:
-            with timed(
-                "handler",
-                route=spec.route_id,
-                action=selected.action,
-                task_id=task_id if not request.notice else None,
-                turn_id=claim.turn.id,
-            ) as fields:
-                result = await invoke(matcher, access.bot, request, ctx, access.matches.stack, cache)
-                fields["result"] = result.status
-        except TimeoutError as exc:
-            raise Rejected("timeout", "error.timeout") from exc
-        await self.store.verify(claim)
-        await check(access, binding, task, event=request.event)
-        if result.status == "out_of_scope":
-            if request.ambient:
-                return DispatchResult.ignored("ambient_out_of_scope")
-            if not task or rerouted or access.policy.direct or not access.owns(task) or spec.context_scope == "local":
-                return DispatchResult("no_match", msg.route.out_of_scope())
-            self.prompts.remember(claim, "reroute", request)
-            return DispatchResult("confirm", msg.prompt.reroute())
-        if result.status != "failed" and not request.notice:
-            status = {"working": "active", "need_input": "waiting_input", "done": "completed"}[result.status]
+        if claim.members:
+            for member in claim.members:
+                if member.ready.done() or not await member.access.permits(binding):
+                    raise Rejected("denied", "route.denied")
+            if any(m.ready.done() for m in claim.members) or expired(request.attachments, self.store.now()):
+                raise Rejected("expired", "file.expired")
+        if not request.notice:
             claim.task = Task(
                 id=task_id,
                 scope=claim.scope,
                 route=spec.route_id,
                 revision=spec.version,
                 affinity=spec.affinity,
-                status=status,
+                status="completed",
                 updated=self.store.now(),
                 details={
                     "owner": details.get("owner", access.source.actor),
-                    "waiter": access.source.actor,
-                    "native": self.interactions.stage(claim, matcher) if matcher.waiting else None,
                     "provider": self.store.provider_id,
                     "context_scope": spec.context_scope,
                     "seq": claim.turn.seq,
                     "epoch": claim.turn.epoch,
-                    "missing": list(result.missing) if status == "waiting_input" else [],
-                    "summary": result.summary[:512]
-                    or (
+                    "summary": (
                         details.get("summary", "")
                         if details.get("provider") == self.store.provider_id
                         and details.get("context_scope") == spec.context_scope
                         else ""
                     ),
-                    "question": result.question[:256],
-                    "resume_ref": result.resume_ref,
                 },
             )
-            claim.clear = status == "completed" and spec.affinity == "none"
+            claim.clear = spec.affinity == "none"
             if spec.context_scope != "none":
                 claim.history = {
                     "share_with": (
@@ -207,12 +141,24 @@ class RouteExecutor:
                         else None
                     ),
                     "text": request.text[:4096],
-                    "reply": result.message[:4096] if isinstance(result.message, str) else None,
-                    "status": result.status,
+                    "reply": None,
+                    "status": "dispatched",
                 }
+        stack = access.matches.take_stack(binding, request.event)
+        claim.prepared = PreparedDispatch(
+            matcher=matcher,
+            bot=access.bot,
+            event=request.event,
+            context=ctx,
+            stack=stack,
+            cache=cache,
+            route_id=spec.route_id,
+            task_id=task_id if not request.notice else None,
+            turn_id=claim.turn.id,
+            action=selected.action,
+        )
         return DispatchResult(
-            result.status,
-            result.message,
-            spec.route_id,
-            task_id if not request.notice else None,
+            "dispatched",
+            route_id=spec.route_id,
+            task_id=task_id if not request.notice else None,
         )

@@ -32,6 +32,7 @@ class Turn(Model):
     __tablename__ = "router_turn"
     __table_args__ = (
         UniqueConstraint("scope", "seq"),
+        Index("ix_router_turn_batch", "batch_id", "batch_pos"),
         Index("ix_router_turn_queue", "scope", "status", "seq"),
     )
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -44,6 +45,9 @@ class Turn(Model):
     route: Mapped[str | None] = mapped_column(String(96))
     actor: Mapped[str | None] = mapped_column(String(64))
     policy: Mapped[str | None] = mapped_column(String(64))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    leader_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    batch_pos: Mapped[int | None]
     provider: Mapped[str | None] = mapped_column(String(256))
     payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
@@ -86,6 +90,19 @@ class RouteBinding(Model):
     subject: Mapped[str] = mapped_column(String(64), primary_key=True)
     groups: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     conversation: Mapped[str] = mapped_column(String(12))
+    batch: Mapped[str] = mapped_column(String(8), default="off", server_default="off")
     trigger: Mapped[str] = mapped_column(String(8))
     generation: Mapped[str] = mapped_column(String(32))
     revision: Mapped[str] = mapped_column(String(32))
+
+
+class Batch(Model):
+    __tablename__ = "router_batch"
+    __table_args__ = (Index("ix_router_batch_expiry", "status", "expires"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    bucket: Mapped[str] = mapped_column(String(64))
+    token: Mapped[str] = mapped_column(String(32))
+    expires: Mapped[float] = mapped_column(Float(53))
+    sealed: Mapped[float] = mapped_column(Float(53))
+    status: Mapped[str] = mapped_column(String(16))
+    plan: Mapped[list] = mapped_column(JSON)

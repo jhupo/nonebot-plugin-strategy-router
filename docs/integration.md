@@ -8,7 +8,7 @@
 
 `message` 使用 `on_message` 和 `on_fullmatch`。命令前缀取自宿主 `COMMAND_START`，同时检查框架命令匹配状态和 Alconna 字面命令头。不要再用第二个监听器提交同一条消息。`on_route()` 不是 `on_command()`，不接受命令别名、分隔符、全局优先级或阻断选项。
 
-中文控制短语为“查看当前任务”“查看任务列表”“开始新任务”“继续上次任务”“取消当前任务”“清除会话历史”。开始新任务会先暂停当前任务，下条业务消息重新选路。恢复时有多个暂停任务则列出选项，宿主可通过 `resume_task` 指定任务。仅在等待确认时消费确认词或编号；带文件的控制短语不是控制指令。英文文案见 [en-US.json](../src/nonebot_plugin_strategy_router/i18n/en-US.json)。
+中文控制短语为“取消当前任务”（仅取消未移交的待处理请求、缓冲消息和待确认提示，不中止已移交的后台业务）与“清除会话历史”。仅在等待确认时消费确认词或编号；带文件的控制短语不是控制指令。英文文案见 [en-US.json](../src/nonebot_plugin_strategy_router/i18n/en-US.json)。
 
 未开放业务且没有相关任务时，控制短语让行，不回复也不创建轮次。`--trigger all` 下，未指向机器人的闲聊不会消费待确认项或其他成员的原生等待。
 
@@ -41,6 +41,50 @@
 
 同一路由可以连续处理不同问题。`new` 生成新 `task_id`，`continue` 和 `resume` 沿用原 ID。例如，问题 A、按要求补图、已完成后独立问题 B 对应 A、A、B。B 的 `ctx.history` 不含 A；显式启用的 `ctx.scene_history` 是独立共享窗口。模型看不到历史图片，关联判断取决于本轮输入和可用的任务摘要、问题与历史。
 
+## 群聊批量路由
+
+**上线前**：备份数据库，排空旧进程，通过现有 NoneBot ORM 迁移流程升级到 `0003_batch_routing`，再启动新进程。不要混跑新旧 worker。要求接入层允许并发处理同群的消息，同一场景固定到一个入口实例。串行等待上一条 `handle_event` 完成的适配器应保持关闭。
+
+1. 启用 `message`、`manage` 和支持 `BatchExtension` 的扩展（内置 `@openai`）。先确认使用的网关支持 Responses 结构化输出。`@jev` 不能启用批次，不会暗中回退逐条请求。
+2. 将业务加入自动组。由超级管理员执行 `/router bind team --trigger all --batch actor`，核对模型、图片外发和等待时间，再用 `/router confirm <token>` 确认。命令前缀沿用宿主配置。
+3. 已获群成员授权且组中所有业务均为 `shareable=True` 时，可选 `/router bind team --trigger all --conversation hybrid --batch scene`。`shared` 也允许 `scene`，但会共用任务。不同权限集合分开判断，单个问题始终只交付一个人的消息。场景模式会将不同成员的当前输入一起送给扩展，不附带群聊历史或任务原文。
+4. `/router show` 查看生效模式。重新绑定时带齐原有组、会话与触发选项，使用 `--batch off` 关闭；例如 `/router bind team --trigger all --conversation hybrid --batch off`。未指定的绑定选项恢复默认值。
+
+```python
+from nonebot.adapters import Event
+from nonebot_plugin_strategy_router import RouteContext, on_route
+
+minutes = on_route(
+    "minutes",
+    "Summarize meeting recordings and extract action items",
+    accepts={"text", "audio", "video", "file"},
+    batch=True,
+    shareable=True,
+)
+
+@minutes.handle()
+async def handle(event: Event, ctx: RouteContext):
+    recordings = [
+        item.event.get_message()[ref.index]
+        for item in ctx.messages
+        for ref in item.attachments
+        if ref.kind in {"audio", "video"}
+    ]
+    await minutes.finish(f"Received {len(recordings)} recording(s).")
+```
+
+`event`、`EventMessage()`、Rule 和依赖注入使用原生主事件，`ctx.messages` 按入口顺序保存该问题每条消息的 `event/text/attachments`。`ctx.text` 是非空文字换行拼接，不修改原事件；`ctx.attachments` 是平铺视图，索引相对各自消息。单条消息也有一项，通知为空。`batch=True` 要求业务 Handler 或其依赖接收 `RouteContext`，否则启动时拒绝注册；每条消息检查权限，但只有主事件负责触发业务规则。未声明批量的路由仍可收到独立单条请求。
+
+- 仅未寻址的普通群消息入窗。空闲 800 ms、最早消息后 3 秒或满 20 条即结算（末条属于原生媒体组时保留空闲等待以识别超限组）；输入上限、权限分桶也可提前拆批。窗口不占业务执行槽。已确认的同一会话按登记顺序执行，独立会话可并发。一个问题只调用一次 Matcher，只有主事件回复。等待补充最多一次、额外 2 秒，只有同一作者的新输入才重判；接管前预算 12 秒，业务执行另计。
+- 未知候选、跨人、漏项、重复、非法主事件或未授权合并会拒绝整份决策，不逐条重试。模型失败、闲聊和不确定输入静默让行。取消和绑定变化使相关未接管输入失效。明确请求提前结算本人的窗口，不清空同群其他人的队列。业务已开始但执行结果未知时按 `review` 处理，不盲目重试。
+- 录音、视频和文件只提交类型和关联文字，不上传文件名、路径或内容。纯附件无证据时等配文，超时静默；图片按下节开关和整次请求限额处理。附件由业务自行检查有效期并处理。**不自动转写、抽帧或解析文档**。
+- 关闭快照时，重启后未接管输入过期。开启快照也只尝试恢复完整、可验证的纯文本计划（每条 128 KiB、每组 512 KiB）；附件组不持久化媒体快照。已进入执行的未知结果不重放。生产部署仍需按实际模型和适配器验证误分组率、时延和费用。
+- 同场景最多两个批次同时判定，超出排队。每场景 40 条、全局 512 条待定输入；超过容量或截止时间让行。同人补充会等待前次判断，前次延后时可在同授权桶内合并。非共享 `actor` 可按 `strategy_router_history_turns` 发送授权历史；`scene` 不附带个人历史。跨窗引用仅提供当前可用的候选键，不重发原文。
+- 原生 `media_group_id` 在同一窗口内按作者整体归属。模型最多预览前 4 张图片，业务仍能拿到整组原件；无原生分组标识时不猜测相册边界。引用、媒体组及不确定的结构化附加字段不会生成批量恢复快照。
+- `message` 自动处理携带原作者和消息 ID 的 `group_recall`。其他适配器可在可信编辑或删除回调中调用 `await invalidate_message(bot, original_event)`，使用自定义事件键时传原 `event_id`。返回 `True` 表示成功作废未接管输入或其计划；不会撤销已经发出的模型请求或业务副作用。编辑后需要重新分发时，请使用独立的版本 ID。
+
+第三方扩展继承 `BatchExtension`，保留 `select()`，另实现 `async select_batch(self, request: BatchRequest) -> BatchDecision`。图片以 `(消息/附件标签, MIME 类型, bytes)` 放在 `request.images`，不会序列化到 JSON。返回 `selections`、`deferred` 和 `ignored` 三个数组；每个选择项只包含 `messages`、`anchor` 和 `key`。详见 [RFC 004](design-v0.5.md#protocol)。
+
 ## 图片输入与外发范围
 
 `STRATEGY_ROUTER_ENABLE_IMAGES` 默认关闭。关闭时只发送附件种类和已有的文本投影；明确请求中无明确用途的纯图片会询问用途；普通群消息按上表静默。开启后，选用支持视觉输入的模型，并将业务加入当前场景的路由组：
@@ -55,55 +99,49 @@ invoice = on_route("invoice", "Extract invoice details", accepts={"text", "image
 - 通过 Alconna `image_fetch` 获取图片。仅接受 PNG/JPEG 文件头，每次选路最多 4 张、原始数据合计 10 MiB；大小在适配器返回数据后检查。无法读取或格式不支持时对明确请求提示重发，超限拒绝，不降级成仅文本识别。获取和选路共用扩展超时。平台链接过期后可能需要重新发送。
 - 自定义 `Extension` 默认仅接收文本投影。声明 `supports_images = True` 后，开关开启时可通过 `request.images` 按顺序读取 `(mime_type, bytes)`，该字段不随 `model_dump()`、JSON 或 `repr` 输出。Jev 在确需第二阶段时会再次提交本轮图片，第一阶段仍不带历史。切换图片开关后不会跨配置回放旧请求。
 
-## 原生多轮交互
+## 业务接入与控制面移交
 
-在业务模块中先 `require("nonebot_plugin_strategy_router")`。业务可传 NoneBot `permission=`，例如 `SUPERUSER` 或自定义权限。注册后还要将 `demo.review` 加入已绑定组：
+在业务模块中先 `require("nonebot_plugin_strategy_router")`。业务可传 NoneBot `permission=`，例如 `SUPERUSER` 或自定义权限。注册后将业务加入已绑定组：
 
 ```python
 from typing import Annotated
 
-from nonebot.adapters import Event
-from nonebot.params import ArgPlainText, Received
-from nonebot_plugin_strategy_router import on_route
+from nonebot.adapters import Event, Message
+from nonebot.params import EventMessage
+from nonebot_plugin_strategy_router import RouteContext, on_route
 
 report = on_route(
-    "demo.review", "Review a report for a city",
-    accepts={"text", "file"}, affinity="sticky",
+    "demo.review",
+    "Review a report",
+    accepts={"text", "file"},
+    affinity="sticky",
 )
 
 
-@report.got("city", prompt="City?")
-async def city(value: Annotated[str, ArgPlainText("city")]):
-    if not value.strip():
-        await report.reject_arg("city", "Please enter a city.")
-    await report.send("Send the report.")
-
-
-@report.receive("document")
-async def document(event: Annotated[Event, Received("document")]):
-    await report.finish(event.get_message())
+@report.handle()
+async def handle(event: Event, message: Annotated[Message, EventMessage()], ctx: RouteContext):
+    await report.send("Processing...")
+    await report.finish(f"Received {len(ctx.attachments)} attachment(s): {ctx.text}")
 ```
 
-`receive()` 接收下一条符合条件的事件，不验证文件内容。业务需自行检查载荷。`EventMessage()` 注入适配器原生消息，`Event` 保留原始事件；可选 `RouteContext` 提供 `text`、`attachments`、`task_id` 和 `history`。附件视图保留原段及索引，构造视图时不下载文件。先发文件后补说明的场景，通过 `ctx.attachments` 读取 `previous=True` 的段，不向新消息拼接旧文件。
+`EventMessage()` 注入适配器原生消息，`Event` 保留原始事件；可选 `RouteContext` 提供 `route_id`、`task_id`、`turn_id`、`text`、`attachments`、`messages`、`history` 和 `scene_history`。附件视图保留原段及索引，构造视图时不下载文件。先发文件后补说明的场景，通过 `ctx.attachments` 读取 `previous=True` 的段，不向新消息拼接旧文件。
 
-- 业务统一用 `on_route()` 注册。`accepts` 只筛选消息段种类，文件格式、大小和业务数据由 Handler 校验。`timeout=60` 以秒为单位，限制业务执行和依赖清理，不延长整轮预算。
-- 普通业务可以直接 `await route.finish(message)`。需要等待附件时可返回 `RouteResult(message="Please upload a file.", status="need_input", missing=("file",))`。宿主 `dispatch()` 返回 `DispatchResult`，用 `accepted` 判断是否接管事件。
-- `prefer` 默认允许模型判断追问或换题；`sticky` 在未完成且明确寻址时优先交回原业务；`none` 完成后不保留追问绑定。`rule` 用于新任务，续接仍会核对权限和版本。
-- `context_scope="local"` 不进入远端候选，用显式 `route_id` 进入。`none` 不记录业务历史。`task` 默认按任务保留历史，原文历史外发默认关闭；业务摘要仍可能用于选路。
-- `reject()` 重试当前 Handler，`pause()` 进入下一个 Handler。不要在可能重入的 Handler 里执行不可重复的副作用。需要显式声明缺失附件、业务摘要或工作状态时才使用 `RouteResult`，见[示例](../examples/route_demo.py)。
+- 业务统一用 `on_route()` 注册，**不对业务执行设路由级超时**；选路完成并提交命中记录后即返回 `DispatchResult(status="dispatched", accepted=True)` 并释放调度槽位与租约。
+- 业务直接使用 NoneBot2 原生 `await route.send(...)` / `await route.finish(...)` / `await bot.send(...)` 回复用户，支持多次发送与流式更新；**不支持路由托管的进程内 `got()`、`receive()`、`pause()`、`reject()` 续接**，长耗时任务与多轮状态由业务自行管理。
+- `prefer` 默认允许模型判断追问或换题；`sticky` 在有效期内且明确寻址时优先交回原业务；`none` 不保留追问绑定。`context_scope="local"` 不进入远端候选，用显式 `route_id` 进入。
 
 ## 自定义入口
 
-宿主收到可信的 `bot`、`event` 后调用 `result = await dispatch(bot, event, state=state)`。未受理时检查 `result.accepted`，不要无条件阻断其他插件。默认 `send=False`，宿主发送 `result.message` 并保证成功后才转交下一轮。消息设 `send=True` 由路由器负责投递，宿主不要重复发送。通知必须显式指定支持 `notice` 的 `route_id` 和稳定事件标识，不通过模型，也不自动回复。
+宿主收到可信的 `bot`、`event` 后调用 `result = await dispatch(bot, event, state=state)`。未受理时检查 `result.accepted`，不要无条件阻断其他插件。`send=True` 时路由器负责发送自身控制提示（歧义选择、确认、拒绝等），业务回复始终由业务通过原生 `send`/`finish` 发送。通知必须显式指定支持 `notice` 的 `route_id` 和稳定事件标识，不通过模型，也不自动回复。
 
 | 目的 | 异步调用 |
 |---|---|
 | 指定新业务，仍需鉴权 | `dispatch(bot, event, route_id="demo.echo")` |
-| 查询可见业务与任务 | `list_routes(bot, event)`、`list_tasks(bot, event)`、`get_active_task(bot, event)` |
-| 暂停、恢复、取消 | `pause_task(bot, event)`、`resume_task(bot, event, task_id)`、`cancel_task(bot, event)` |
+| 查询可见业务 | `list_routes(bot, event)` |
+| 取消未移交的待处理请求与提示 | `cancel_pending(bot, event)` |
 | 读取待确认种类和令牌 | `pending_choice(bot, event)` 返回 `(kind, token)` 或 `None` |
 | 用新事件回答澄清或确认 | `dispatch(bot, event, choice=(token, 1))`，或用 `"confirm"`、`"reject"` |
-| 清除会话 | 先调用 `forget_tasks(bot, event)`，仅在用户明确同意后用新事件调用 `forget_tasks(bot, next_event, token=result.token)` |
+| 清除路由历史 | 先调用 `forget_history(bot, event)`，仅在用户明确同意后用新事件调用 `forget_history(bot, next_event, token=result.token)` |
 
 不要从用户文本构造身份、路由权限或令牌。选择编号从 1 起，令牌仅用于当前会话的一次提示。业务收到的是被确认的原请求，不是编号。
 

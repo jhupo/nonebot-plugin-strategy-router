@@ -1,3 +1,4 @@
+import asyncio
 import runpy
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -33,16 +34,20 @@ async def test_offline_examples(bot, event, monkeypatch):
         registry.freeze()
         original = event("echo hello  ")
         await handle_event(bot, original)
-        assert bot.send.await_args.args[1] is original.message
+        await asyncio.gather(*tuple(runtime._running_handlers))
+        assert bot.send.await_args.kwargs["message"] is original.message
         await handle_event(bot, event("report"))
-        assert bot.send.await_args.args[1] == "Please upload a file."
+        await asyncio.gather(*tuple(runtime._running_handlers))
+        assert bot.send.await_args.kwargs["message"] == "Please upload a file."
         await handle_event(bot, event("/demo_echo hello"))
         assert str(bot.send.await_args.kwargs["message"]) == "hello"
-        upload = Message([MessageSegment("file", {"name": "report.csv"})])
+        upload = Message([MessageSegment("file", {"name": "report.csv"}), MessageSegment.text("report")])
         await handle_event(bot, event(upload))
-        assert bot.send.await_args.args[1] == "Files received: 1. Send end to finish."
+        await asyncio.gather(*tuple(runtime._running_handlers))
+        assert bot.send.await_args.kwargs["message"] == "Files received: 1. Send end to finish."
         await handle_event(bot, event("end"))
-        assert bot.send.await_args.args[1] == "Report complete."
+        await asyncio.gather(*tuple(runtime._running_handlers))
+        assert bot.send.await_args.kwargs["message"] == "Report complete."
         assert bot.send.await_count == 5
         assert provider.select.await_count == 2
     finally:

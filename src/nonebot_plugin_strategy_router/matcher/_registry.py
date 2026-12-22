@@ -44,6 +44,9 @@ class RouteRegistry:
         missing = [key for key, route in self._routes.items() if not route.handlers]
         if missing:
             raise ValueError(f"Unbound routes: {sorted(missing)}")
+        missing_context = [key for key, route in self._routes.items() if route.spec.batch and not route.with_context]
+        if missing_context:
+            raise ValueError(f"Batch routes require RouteContext: {sorted(missing_context)}")
         for route in self._routes.values():
             route.frozen = True
         self.frozen = True

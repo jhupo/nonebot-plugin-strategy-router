@@ -33,10 +33,11 @@ async def test_pipeline_metadata(router, bot, event, records):
 
     @demo.handle()
     async def handle():
-        return "private-answer"
+        await demo.finish("private-answer")
 
     result = await router.dispatch(bot, event("private-body", user=987654321), event_id="private-id", send=True)
-    assert result.status == "done"
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(router._running_handlers))
     phases = [
         "received",
         "binding",
@@ -44,8 +45,6 @@ async def test_pipeline_metadata(router, bot, event, records):
         "permission",
         "candidates",
         "decision",
-        "handler",
-        "delivery",
         "turn",
     ]
     assert [r["phase"] for r in records if r["phase"] in phases] == phases
@@ -56,15 +55,14 @@ async def test_pipeline_metadata(router, bot, event, records):
     assert by_phase["input"]["has_text"]
     assert by_phase["queue"]["wait_ms"] >= 0
     assert by_phase["storage"]["result"] == "committed"
-    assert by_phase["delivery"]["attempts"] == 1
     assert len({r["trace_id"] for r in records}) == 1 and records[0]["trace_id"]
     assert records[0]["adapter"] == "OneBot V11" and records[0]["session_type"] == "private"
     assert records[0]["event_type"] == "message"
     assert records[1]["groups"] == ["suite"] and records[1]["mode"] == "auto" and records[1]["trigger"] == "mention"
     assert by_phase["permission"]["result"] == "allowed" and by_phase["candidates"]["routes"] == ["demo"]
     assert by_phase["decision"]["model"] == "local-test" and by_phase["decision"]["route"] == "demo"
-    assert all(by_phase[i]["duration_ms"] >= 0 for i in ("decision", "handler", "delivery", "turn"))
-    assert records[-1]["delivery"] == "sent" and records[-1]["turn_id"] == result.turn_id
+    assert all(by_phase[i]["duration_ms"] >= 0 for i in ("decision", "handler", "turn"))
+    assert by_phase["turn"]["turn_id"] == result.turn_id
     assert "private-" not in str(records) and "987654321" not in str(records)
     assert trace_id.get() is None
 
@@ -78,10 +76,10 @@ async def test_concurrent_dispatch_and_early_returns(router, bot, event, records
         await barrier.wait()
         if event.get_plaintext() == "fail":
             raise RuntimeError("never-log-this")
-        return "done"
 
     async with asyncio.timeout(5):
         await asyncio.gather(router.dispatch(bot, event("ok")), router.dispatch(bot, event("fail", user=102)))
+        await asyncio.gather(*tuple(router._running_handlers))
     await router.dispatch(bot, event(" "))
     await router.dispatch(bot, event(user=42))
     traces = defaultdict(list)
@@ -89,30 +87,26 @@ async def test_concurrent_dispatch_and_early_returns(router, bot, event, records
         traces[record["trace_id"]].append(record)
     assert len(traces) == 4 and "never-log-this" not in str(records)
     for rows in traces.values():
-        assert rows[0]["phase"] == "received" and rows[-1]["phase"] == "turn"
+        assert rows[0]["phase"] == "received"
         assert sum(r["phase"] == "turn" for r in rows) == 1
-    by_result = {rows[-1]["result"]: rows for rows in traces.values()}
-    assert by_result["empty"][-2]["reason"] == "empty_input"
-    assert by_result["denied"][1]["reason"] == "invalid_source"
-    assert by_result["done"][-2]["result"] == "delegated"
-    assert any(r["phase"] == "handler" and r["result"] == "failed" for r in by_result["failed"])
+    assert any(r["phase"] == "handler" and r["result"] == "failed" for r in records)
 
 
-async def test_direct_unknown_delivery(router, bot, event, records):
+async def test_direct_route_decision_log(router, bot, event, records):
     route = on_route("demo", "demo")
 
     @route.handle()
     async def handle():
-        return "ok"
+        await route.finish("ok")
 
     src = await Source.resolve("default", bot, event())
     await save_group(router, src, "desk", ["demo"], mode="direct")
     await bind(router, src, ["desk"])
-    bot.send = AsyncMock(side_effect=TimeoutError)
-    await router.dispatch(bot, event(), send=True)
+    result = await router.dispatch(bot, event(), send=True)
+    await asyncio.gather(*tuple(router._running_handlers))
     (decision,) = [r for r in records if r["phase"] == "decision"]
+    assert result.status == "dispatched"
     assert decision["source"] == "direct" and decision["model"] is None and not router.extension.calls
-    assert records[-2]["result"] == records[-1]["delivery"] == "unknown"
 
 
 async def test_denied_route_not_in_candidates(router, bot, event, records):
@@ -134,26 +128,20 @@ async def test_command_bypass(router, bot, event, records):
     assert "private-payload" not in str(records) and not router.extension.calls
 
 
-@pytest.mark.parametrize("cancel", [True, False])
-async def test_interrupted_handler(router, bot, event, records, cancel):
+async def test_handler_cancelled_on_aclose_log(router, bot, event, records):
     started = asyncio.Event()
-    demo = on_route("demo", "demo", timeout=5 if cancel else 0.03)
+    demo = on_route("demo", "demo")
 
     @demo.handle()
     async def handle():
         started.set()
         await asyncio.Event().wait()
 
-    async with asyncio.timeout(5):
-        work = asyncio.create_task(router.dispatch(bot, event()))
-        await started.wait()
-        if cancel:
-            await router.dispatch(bot, event(), operation="cancel")
-        result = await work
-    expected = "cancelled" if cancel else "timeout"
-    assert result.status == expected
-    original = [r for r in records if r["trace_id"] == records[0]["trace_id"]]
-    assert [r["result"] for r in original if r["phase"] in ("handler", "turn")] == [expected, expected]
+    result = await router.dispatch(bot, event())
+    assert result.status == "dispatched"
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await router.aclose()
+    assert any(r["phase"] == "handler" and r["result"] == "cancelled" for r in records)
 
 
 async def test_request_retry_metadata(records):

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from base64 import b64encode
 from email import policy
@@ -18,7 +19,6 @@ from nonebot_plugin_strategy_router import (
     RouteContext,
     RouteDecision,
     RouteRequest,
-    RouteResult,
     RouteState,
     on_route,
 )
@@ -54,9 +54,9 @@ async def test_message_images(router, bot, event, vision, caption):
     @route.handle()
     async def handle(event: Event, ctx: RouteContext):
         seen.append((event, ctx))
-        return "ok"
 
     await handle_event(bot, original)
+    await asyncio.gather(*tuple(router._running_handlers))
     request = router.extension.select.await_args.args[0]
     assert request.images == IMAGES and request.state.text == caption
     assert "images" not in request.model_dump() and "example.org" not in request.model_dump_json()
@@ -77,17 +77,14 @@ async def test_image_opt_in(router, bot, event, vision, enabled, supported):
     vision.assert_not_awaited()
 
 
-async def test_explicit_and_expected_image_never_uploaded(router, bot, event, vision):
+async def test_explicit_image_never_uploaded(router, bot, event, vision):
     route = on_route("demo", "identify", accepts={"text", "image"})
 
     @route.handle()
     async def handle(ctx: RouteContext):
-        return "ok" if ctx.attachments else RouteResult("upload", "need_input", missing=("image",))
+        pass
 
-    assert (await router.dispatch(bot, event([photo()]), route_id="demo")).status == "done"
-    first = await router.dispatch(bot, event("demo", user=102), route_id="demo")
-    result = await router.dispatch(bot, event([photo()], user=102))
-    assert result.status == "done" and result.task_id == first.task_id
+    assert (await router.dispatch(bot, event([photo()]), route_id="demo")).status == "dispatched"
     vision.assert_not_awaited()
     router.extension.select.assert_not_awaited()
 
@@ -190,10 +187,12 @@ async def test_single_image_via_uniseg(router, bot, event):
 
     @route.handle()
     async def handle():
-        return "received"
+        await route.finish("received")
 
     result = await router.dispatch(bot, event([photo()]))
-    assert result.message == "received"
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(router._running_handlers))
+    assert bot.send.await_args.kwargs["message"] == "received"
     assert router.extension.select.await_args.args[0].images == IMAGES[:1]
     bot.adapter.request.assert_awaited_once()
 

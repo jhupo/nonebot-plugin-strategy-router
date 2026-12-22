@@ -42,7 +42,7 @@ def test_multiturn_evaluation_contract():
         actions.add(wanted.split(":")[-1])
         request = RouteRequest(state=state, candidates=options)
         assert RouteRequest.model_validate_json(request.model_dump_json()) == request
-    assert actions == {"continue", "new", "resume", "ambiguous", "no_match"}
+    assert actions == {"continue", "new", "ambiguous", "no_match"}
 
 
 def test_image_samples():
@@ -54,3 +54,19 @@ def test_image_samples():
         request = RouteRequest(state=state, candidates=options, images=images)
         assert wanted == "no_match" or wanted in request.candidates
         assert request.images[0][1].startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_batch_evaluation_contract():
+    from evaluate import batch_cases
+
+    from nonebot_plugin_strategy_router import BatchDecision
+
+    cases = list(batch_cases())
+    assert len(cases) == 8
+    for _, request, labels, (groups, ignored, pending) in cases:
+        selections = []
+        for ids, skill in groups:
+            anchor = next(m for m in request.messages if m.id == ids[-1])
+            key = next(k for k in anchor.options if labels[k] == skill)
+            selections.append(dict(messages=list(ids), anchor=anchor.id, key=key))
+        BatchDecision(selections=selections, ignored=list(ignored), deferred=list(pending)).validate_partition(request)

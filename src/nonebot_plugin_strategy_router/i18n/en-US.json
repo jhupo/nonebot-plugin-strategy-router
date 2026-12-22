@@ -89,6 +89,7 @@
       "missing": "No visible routes."
     },
     "manage": {
+      "batch": "Model: {model}; images: {images}; joint transmission across members: {scene}. Up to 12s before handoff; model usage may incur charges.",
       "saved": "Routing configuration saved.",
       "invalid": "Invalid or expired router command. Check the group, mode and routes.",
       "confirm": "Confirm routing change: {change}. Within 120 seconds run router confirm {token} with the host command prefix."

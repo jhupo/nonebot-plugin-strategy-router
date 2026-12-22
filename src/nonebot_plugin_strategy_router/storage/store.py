@@ -9,9 +9,11 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..errors import StaleTurn
-from .models import Conversation, History, Outbox, RouteBinding, RouteGroup, Task, Turn
+from .models import Batch, Conversation, History, Outbox, RouteBinding, RouteGroup, Task, Turn
 
-PENDING = ("queued", "running", "executing")
+BUSINESS = ("queued", "running", "executing")
+BUFFERED = ("buffered", "deferred", "planned")
+PENDING = BUSINESS + BUFFERED
 
 
 @dataclass(slots=True)
@@ -25,10 +27,10 @@ class Claim:
     history: dict | None = None
     clear: bool = False
     forget: bool = False
-    pause: bool = False
     committed: bool = False
-    interaction: object | None = None
+    prepared: object | None = None
     access: object | None = None
+    members: tuple = ()
     scene_epoch: int | None = None
 
     @property
@@ -52,7 +54,7 @@ class TaskStore:
 
     async def check(self):
         async with self.tx() as db:
-            for cls in (Conversation, Task, Turn, History, Outbox, RouteGroup, RouteBinding):
+            for cls in (Conversation, Task, Turn, History, Outbox, RouteGroup, RouteBinding, Batch):
                 await db.execute(select(cls).limit(0))
 
     async def ensure(self, scope):
@@ -105,14 +107,38 @@ class TaskStore:
             if renew:
                 c.expires = self.now() + self.lease
             if route:
-                await db.execute(update(Turn).where(Turn.id == claim.turn.id).values(status="executing", route=route))
+                changed = await db.execute(
+                    update(Turn)
+                    .where(Turn.id == claim.turn.id, Turn.status == "running")
+                    .values(status="executing", route=route)
+                )
+                if not changed.rowcount:
+                    raise StaleTurn
 
     async def clear_scene(self, db, key):
         counter = await self.lock(db, key)
         counter.epoch += 1
         await db.execute(delete(History).where(History.scope == key))
 
-    async def commit(self, claim, result, *, deliver=False, target=None):
+    async def activate_prompt(self, scope, epoch, token, version) -> None:
+        async with self.tx() as db:
+            c = await self.lock(db, scope)
+            if (
+                c.epoch == epoch
+                and c.version == version
+                and c.pending
+                and c.pending.get("token") == token
+                and not c.pending.get("ready", True)
+            ):
+                c.pending = {**c.pending, "ready": True, "created": self.now()}
+
+    async def expire_prompt(self, scope, epoch, token, version) -> None:
+        async with self.tx() as db:
+            c = await self.lock(db, scope)
+            if c.epoch == epoch and c.version == version and c.pending and c.pending.get("token") == token:
+                c.pending = None
+
+    async def commit(self, claim, result):
         async with self.tx() as db:
             c = await self.guard(db, claim)
             access = claim.access
@@ -137,13 +163,7 @@ class TaskStore:
                     .where(Turn.scope == scope, Turn.seq < t.seq)
                     .values(payload=None, route=None, task_id=None)
                 )
-            elif claim.task or claim.pause or claim.clear:
-                if c.active and (claim.pause or (claim.task and c.active != claim.task.id)):
-                    await db.execute(
-                        update(Task)
-                        .where(Task.id == c.active, Task.status.in_(["active", "waiting_input"]))
-                        .values(status="suspended")
-                    )
+            elif claim.task or claim.clear:
                 c.active = None
                 if claim.task:
                     await db.merge(claim.task)
@@ -174,7 +194,7 @@ class TaskStore:
                                         "route": claim.task.route,
                                         "actor": t.actor,
                                         "text": claim.history["text"],
-                                        "reply": claim.history["reply"],
+                                        "reply": None,
                                     },
                                 )
                             )
@@ -182,17 +202,4 @@ class TaskStore:
             t.route = result.route_id
             t.status = result.status
             t.payload = None
-            if deliver and result.message is not None:
-                db.add(
-                    Outbox(
-                        scope=scope,
-                        seq=t.seq,
-                        turn_id=t.id,
-                        epoch=t.epoch,
-                        status="pending",
-                        created=self.now(),
-                        text=result.message if isinstance(result.message, str) else None,
-                        target=target,
-                    )
-                )
         claim.committed = True

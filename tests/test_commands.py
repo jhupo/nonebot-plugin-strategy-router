@@ -7,7 +7,7 @@ from nonebot.message import handle_event
 from nonebot.params import EventMessage
 from tarina.lang import lang
 
-from nonebot_plugin_strategy_router import RouteResult, lifecycle, load_builtin_plugin
+from nonebot_plugin_strategy_router import lifecycle, load_builtin_plugin
 from nonebot_plugin_strategy_router.i18n import msg, t
 
 
@@ -17,13 +17,8 @@ from nonebot_plugin_strategy_router.i18n import msg, t
         "status cancel",
         "cancel status",
         "cancel cancel",
-        "new new",
-        "resume",
-        "resume abcdef extra",
-        "resume abcdef resume 123456",
         "forget yes forget no",
         "forget maybe",
-        "forget yes cancel",
         "-- cancel",
         "cancel --help",
     ],
@@ -31,12 +26,12 @@ from nonebot_plugin_strategy_router.i18n import msg, t
 async def test_invalid_controls_have_no_side_effects(make, bot, event, monkeypatch, text):
     router = make()
     monkeypatch.setattr(lifecycle, "runtime", router)
-    monkeypatch.setattr(router.tasks, "cancel", AsyncMock())
+    monkeypatch.setattr(router, "_cancel_pending", AsyncMock())
     monkeypatch.setattr(router.scheduler, "run", AsyncMock())
     raw = f"/route {text}"
     await handle_event(bot, event(raw))
     bot.send.assert_not_awaited()
-    router.tasks.cancel.assert_not_awaited()
+    router._cancel_pending.assert_not_awaited()
     router.scheduler.run.assert_not_awaited()
     assert not router.extension.calls
 
@@ -51,23 +46,17 @@ async def test_attachment_cannot_turn_into_a_control(make, bot, event, monkeypat
     assert not router.extension.calls
 
 
-async def test_assign_injects_task_and_confirmation(make, bot, event, monkeypatch):
+async def test_forget_and_cancel_controls(make, bot, event, monkeypatch):
     async def handle(message: Annotated[Message, EventMessage()]):
-        return RouteResult("working", "working")
+        pass
 
     router = make(({"route_id": "demo", "affinity": "sticky"}, handle))
     monkeypatch.setattr(lifecycle, "runtime", router)
-    task = await router.dispatch(bot, event("demo"))
-    key = task.task_id[:10]
+    await router.dispatch(bot, event("demo"))
     for action, expected in [
-        ("list tasks", key),
-        ("start new task", msg.task.suspended()),
-        ("resume last task", msg.task.resumed(route="demo")),
-        ("show current task", key),
         ("forget tasks", msg.prompt.forget()),
         ("no", msg.prompt.declined()),
-        ("show current task", key),
-        ("cancel current task", msg.task.cancelled()),
+        ("cancel current task", msg.task.idle()),
     ]:
         bot.send.reset_mock()
         await handle_event(bot, event(action))

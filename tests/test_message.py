@@ -1,3 +1,4 @@
+import asyncio
 from typing import Annotated
 
 import pytest
@@ -29,7 +30,8 @@ async def test_preserve_and_restore(make, event, bot):
     )
     e = event(raw)
     result = await r.dispatch(bot, e)
-    assert result.status == "done"
+    assert result.status == "dispatched"
+    await asyncio.gather(*tuple(r._running_handlers))
     assert seen[0][0] is e.message and e.message == raw
     assert [a.index for a in seen[0][1].attachments] == [2, 4, 5]
     assert "secret" not in str(r.extension.calls)
@@ -49,7 +51,8 @@ async def test_file_before_question(make, event, bot):
     file = event(Message([MessageSegment("file", {"name": "secret"})]))
     assert (await r.dispatch(bot, file)).status == "clarify"
     follow = event("please analyze")
-    assert (await r.dispatch(bot, follow)).status == "done"
+    assert (await r.dispatch(bot, follow)).status == "dispatched"
+    await asyncio.gather(*tuple(r._running_handlers))
     assert seen[0][0] is follow.message and seen[0][1].attachments[0].previous
     assert seen[0][1].attachments[0].segment is file.message[0]
 

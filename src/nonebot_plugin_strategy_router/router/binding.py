@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 from nonebot.permission import SUPERUSER
 
+from ..extension import BatchExtension
 from ..matcher import RouteMatches
 from ..runtime.log import emit, received, trace_id
 from ..storage import bindings as storage
@@ -22,6 +23,7 @@ class Policy:
     version: str
     history: str
     groups: tuple[str, ...]
+    batch: str = "off"
 
     @property
     def shared(self):
@@ -65,7 +67,16 @@ async def _policy(db, source, defaults, rows, subjects):
         [(k, rows[k].revision) for k in subjects if k in rows],
         [(k, v.revision) for k, v in catalog.items()],
     )
-    return Policy(frozenset(allowed), conversation, trigger, direct, version, history, names)
+    return Policy(
+        frozenset(allowed),
+        conversation,
+        trigger,
+        direct,
+        version,
+        history,
+        names,
+        base.batch if base and not source.private else "off",
+    )
 
 
 class Access:
@@ -104,14 +115,6 @@ class Access:
     def owns(self, task):
         return not self.policy.shared or self.identity.admin or task.details.get("owner") == self.source.actor
 
-    async def can_deliver(self, registry, route):
-        if not await self.recheck():
-            return False
-        if not route:
-            return True
-        binding = registry.get(route)
-        return binding is not None and await self.permits(binding)
-
     async def permits(self, binding, event=None):
         spec = binding.spec
         allowed = False
@@ -133,6 +136,7 @@ async def save_group(router, source, name, routes, *, mode="auto", expected=None
         raise ValueError("Invalid route selection")
     async with storage.edit(router.store, source.namespace) as db:
         await storage.save_group(db, source.namespace, name, keys, mode, expected)
+    await router.windows.invalidate(source.namespace)
     emit("configuration", "group_saved", group=name, mode=mode, count=len(keys))
 
 
@@ -143,6 +147,7 @@ async def bind(
     *,
     conversation="personal",
     trigger="mention",
+    batch="off",
     user=None,
     private_user=None,
     preview=False,
@@ -151,6 +156,16 @@ async def bind(
     """None restores defaults; an empty list explicitly disables the subject."""
     if conversation not in ("personal", "shared", "hybrid") or trigger not in ("mention", "all"):
         raise ValueError("Invalid conversation settings")
+    if batch not in ("off", "actor", "scene") or (
+        batch != "off"
+        and (
+            trigger != "all"
+            or not names
+            or (batch == "scene" and conversation == "personal")
+            or not isinstance(router.extension, BatchExtension)
+        )
+    ):
+        raise ValueError("Batch routing requires a supported extension and an ambient scene")
     if user and (private_user or source.private):
         raise ValueError("Invalid subject")
     if (source.private or user or private_user) and (conversation != "personal" or trigger != "mention"):
@@ -170,19 +185,37 @@ async def bind(
             catalog = await storage.groups(db, source.namespace, names)
             if len(catalog) != len(names) or (len(names) > 1 and any(g.mode == "direct" for g in catalog.values())):
                 raise ValueError("Invalid group selection")
-            if conversation == "shared" and any(
+            if batch != "off" and any(g.mode == "direct" for g in catalog.values()):
+                raise ValueError("Direct routing cannot be batched")
+            if (conversation == "shared" or batch == "scene") and any(
                 not (r := router.registry.get(k)) or not r.spec.shareable for g in catalog.values() for k in g.routes
             ):
                 raise ValueError("Route has not opted into sharing")
         proposed = RouteBinding(
-            namespace=source.namespace, subject=key, groups=names, conversation=conversation, trigger=trigger
+            namespace=source.namespace,
+            subject=key,
+            groups=names,
+            conversation=conversation,
+            trigger=trigger,
+            batch=batch,
         )
         rows[key] = proposed
         after = await _policy(db, target, defaults, rows, subjects)
-        version = digest(key, before.version, after.version, conversation, trigger, names)
+        version = digest(
+            key,
+            before.version,
+            after.version,
+            conversation,
+            trigger,
+            batch,
+            names,
+            router.store.provider_id,
+            router.config.strategy_router_enable_images,
+        )
         if preview:
             return version, before, after
         if expected is not None and expected != version:
             raise ValueError("Binding or group changed")
         await storage.save_binding(db, proposed)
+    await router.windows.invalidate(source.namespace)
     emit("configuration", "binding_saved", groups=names, conversation=conversation, trigger=trigger)

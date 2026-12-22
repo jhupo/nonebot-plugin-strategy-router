@@ -21,7 +21,7 @@ manage = on_alconna(
         Args["action", str]["values", MultiVar(str, "*")],
         *(
             Option("--" + key, Args["value", str])
-            for key in ("mode", "trigger", "conversation", "user", "private-user")
+            for key in ("mode", "batch", "trigger", "conversation", "user", "private-user")
         ),
     ),
     extensions=[CommandText],
@@ -35,6 +35,8 @@ _pending = {}
 def describe(policy):
     mode = "direct" if policy.direct else "auto"
     routes = ", ".join(sorted(policy.routes)) or "-"
+    if policy.batch != "off":
+        mode += f" / batch={policy.batch}"
     return f"{policy.conversation} / {policy.trigger} / {mode}: {routes}"
 
 
@@ -95,6 +97,12 @@ async def run(router, source, action, values, options):
     subject = " ".join(f"--{k.replace('_', '-')} {v}" for k, v in options.items() if k in ("user", "private_user"))
     label = " ".join((action, *values, subject)).strip()
     change = f"{label}\n{describe(before)} → {describe(after)}"
+    if after.batch != "off":
+        change += "\n" + t("manage.batch").format(
+            model=router.config.strategy_router_model or type(router.extension).__name__,
+            images=router.config.strategy_router_enable_images,
+            scene=after.batch == "scene",
+        )
     return t("manage.confirm").format(change=change, token=token)
 
 

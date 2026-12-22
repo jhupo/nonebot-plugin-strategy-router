@@ -89,6 +89,7 @@
       "missing": "没有可显示的路由。"
     },
     "manage": {
+      "batch": "模型：{model}；图片：{images}；跨成员联合外发：{scene}。接管前最多等待 12 秒，模型调用可能产生费用。",
       "saved": "已保存路由配置。",
       "invalid": "路由命令无效或已过期，请检查分组、模式和业务。",
       "confirm": "请确认路由变更：{change}。请在 120 秒内使用宿主命令前缀执行 router confirm {token}。"

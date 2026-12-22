@@ -80,9 +80,8 @@ def trace_dispatch(dispatch):
                     task_id=result.task_id,
                     reason=result.reason,
                     turn_id=result.turn_id or None,
-                    delivery=result.delivery,
                 )
-                if result.delivery is None and result.message is not None and not kwargs.get("send"):
+                if result.message is not None and not kwargs.get("send"):
                     emit("delivery", "delegated")
                 return result
         finally:

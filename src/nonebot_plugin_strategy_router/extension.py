@@ -4,6 +4,7 @@ from inspect import isabstract, isclass, iscoroutinefunction
 
 from nonebot.utils import resolve_dot_notation
 
+from .batch import BatchDecision, BatchRequest
 from .types import RouteDecision, RouteRequest
 
 before_request = ContextVar("before_request", default=None)
@@ -20,6 +21,11 @@ class Extension(ABC):
 
     async def on_shutdown(self) -> None:
         return None
+
+
+class BatchExtension(Extension):
+    @abstractmethod
+    async def select_batch(self, request: BatchRequest) -> BatchDecision: ...
 
 
 def load_extension(path: str) -> Extension:

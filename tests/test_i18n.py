@@ -60,8 +60,8 @@ async def test_alconna_language_switch_applies_to_live_router(router, bot, event
     try:
         for locale in ("zh-CN", "en-US"):
             host_lang.select(locale)
-            await handle_event(bot, event(catalog(locale)["words"]["status"]))
-            assert bot.send.await_args.kwargs["message"] == catalog(locale)["task"]["none"]
+            await handle_event(bot, event(catalog(locale)["words"]["cancel"].split("|")[0]))
+            assert bot.send.await_args.kwargs["message"] == catalog(locale)["task"]["idle"]
             assert i18n.t("error.storage") == catalog(locale)["error"]["storage"]
             assert host_lang.current == locale
     finally:

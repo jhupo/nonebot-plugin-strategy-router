@@ -127,6 +127,7 @@
         {
           "subtype": "manage",
           "types": [
+            "batch",
             "saved",
             "invalid",
             "confirm"

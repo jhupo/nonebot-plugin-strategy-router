@@ -1,8 +1,8 @@
-"""Scoped task and history queries. Presentation belongs to the caller."""
+"""Scoped routing history queries. Presentation belongs to the caller."""
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import select
 
-from .models import Conversation, History, Outbox, Task, Turn
+from .models import Conversation, History, Task, Turn
 from .store import PENDING
 
 
@@ -12,69 +12,22 @@ async def has_work(store, scope, operation):
         session = await db.get(Conversation, scope)
         if not session:
             return False
-        if session.active or (session.pending and not session.pending.get("expired")):
+        if session.pending and not session.pending.get("expired"):
             return True
         if operation == "forget":
+            if session.active:
+                return True
             return await db.scalar(
                 select(
                     select(Task.id).where(Task.scope == scope).exists()
                     | select(History.scope).where(History.scope == scope).exists()
-                    | select(Outbox.turn_id).where(Outbox.scope == scope).exists()
                 )
             )
         if operation == "cancel":
-            return await db.scalar(
-                select(
-                    select(Turn.id).where(Turn.scope == scope, Turn.status.in_(PENDING)).exists()
-                    | select(Outbox.turn_id).where(Outbox.scope == scope, Outbox.status == "pending").exists()
-                )
+            return bool(
+                await db.scalar(select(Turn.id).where(Turn.scope == scope, Turn.status.in_(PENDING)).limit(1))
             )
         return False
-
-
-async def list_tasks(store, scope, *, active=False):
-    async with store.tx() as db:
-        q = select(Task).where(
-            Task.scope == scope,
-            Task.status != "cancelled",
-            Task.updated > store.now() - store.retention,
-        )
-        if active:
-            q = q.join(Conversation, Conversation.active == Task.id).where(Conversation.scope == scope)
-        return list((await db.scalars(q.order_by(Task.updated.desc()))).all())
-
-
-async def suspended(store, scope, *, routes, epoch, cutoff, fingerprint):
-    """Apply all eligibility constraints before limiting the result set."""
-    barrier = (
-        select(func.coalesce(func.max(Turn.seq), 0))
-        .where(Turn.scope == scope, Turn.status == "paused")
-        .scalar_subquery()
-    )
-    q = (
-        select(Task)
-        .where(
-            Task.scope == scope,
-            Task.status == "suspended",
-            Task.updated > cutoff,
-            tuple_(Task.route, Task.revision).in_(list(routes.items())),
-            Task.affinity != "none",
-            Task.details["seq"].as_integer() > barrier,
-            Task.details["epoch"].as_integer() == epoch,
-            Task.details["provider"].as_string() == fingerprint,
-            Task.details["context_scope"].as_string() == "task",
-        )
-        .order_by(Task.updated.desc(), Task.id)
-    )
-    offset = 0
-    while True:
-        async with store.tx() as db:
-            rows = (await db.scalars(q.offset(offset).limit(16))).all()
-        if not rows:
-            break
-        for row in rows:
-            yield row
-        offset += len(rows)
 
 
 async def history(store, task, *, limit=20, outbound=False):

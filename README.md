@@ -2,7 +2,7 @@
 
 把发给机器人的自然语言和附件交给有权限的业务 Matcher。模型只在本轮候选中选一个动作，不生成业务回复，也不执行工具。支持 OpenAI Responses、Jev 和本地扩展。
 
-**v0.4.2** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
+**v0.5.0** · [接入与多轮交互](docs/integration.md) · [部署与升级](docs/operations.md) · [离线示例](examples/README.md) · [架构与流程图](docs/design-v0.3.md)
 
 ## 在现有 NoneBot2 项目中使用
 
@@ -28,6 +28,17 @@ STRATEGY_ROUTER_BUILTIN_PLUGINS=["message","manage"]
 ## 群聊全量识别
 
 默认仅处理指向机器人的群消息。使用 `/router bind team --trigger all` 并确认后，自动组会识别普通群消息，未命中或有歧义时不回复、不创建追问、不阻断其他 Matcher。**静默不代表不调用模型**。直达组不调用模型，需用业务 `rule` 限定接收范围。详见[群聊响应策略](docs/integration.md#群聊响应策略)。
+
+## 群聊批量路由
+
+默认 `off`。完成 ORM 迁移 `0003_batch_routing` 后，可以由超级管理员在已配置的自动组选择一种模式，预览后再确认：
+
+```text
+/router bind team --trigger all --batch actor
+/router bind team --trigger all --conversation hybrid --batch scene
+```
+
+`actor` 只合并同一人的消息。`scene` 会将多名成员的本轮输入一起发给模型，仅限知情授权、全部业务 `shareable=True` 的共享或混合场景。一次决策可分出多个问题，单个问题不跨作者。内置 OpenAI 扩展支持批次协议，Jev 保持单条。业务声明 `on_route(..., batch=True)` 后可从 `ctx.messages` 读取本问题的原生消息；已有业务默认只接收单条。同人跨窗追问可关联原任务；同窗原生媒体组整体交付，图片预览限额不截断业务附件。详见[批量接入与限制](docs/integration.md#群聊批量路由)。
 
 ## 图片选路
 
@@ -66,6 +77,6 @@ async def reply(message: Annotated[Message, EventMessage()]):
 
 把 `<token>` 替换成上一步返回的确认码，120 秒内由同一管理员在同一场景确认。`direct` 仅允许一个业务，不调用路由模型。未完成任务可以续接，完成后的下一条消息重新检查 `rule` 并新建任务；默认 `auto` 支持多业务和拒识。路由扩展仍在启动时初始化，纯离线运行可用示例 `local_rules`。`shared` 允许跨成员续接，仅适合明确声明 `shareable=True` 的业务。要隔离个人任务，省略 `--conversation shared`。详见[绑定和共享](docs/integration.md#绑定和共享)。
 
-默认入口只接收指向机器人的消息，命令让行。用户直接说需求，无需 `/route`。业务不需要再注册 `on_message()`，也不要求返回 `RouteResult`。建议只开放只读业务，不把模型选择当成执行高风险操作的授权。
+默认入口只接收指向机器人的消息，命令让行。用户直接说需求，无需 `/route`。路由只负责控制面选路与移交，不等待业务执行完成、不对业务执行设超时、不代发业务回复；业务直接使用 NoneBot2 原生 `send()` / `finish()` / `bot.send()` 回复用户。建议只开放只读业务，不把模型选择当成执行高风险操作的授权。
 
-**部署限制：**原生 `got()`、`receive()` 和 `pause()` 的续接现场只在当前进程内有效。数据库保存任务，不保存 Python 执行现场。重启后不能从断点继续时需要重新发起。真实模型的选路准确率需在目标环境单独评估。
+**部署限制：**本插件是控制面选路分发器，不支持路由托管的进程内 `got()`、`receive()`、`pause()` 续接；长耗时业务与多轮对话状态由业务插件自行管理。真实模型的选路准确率需在目标环境单独评估。

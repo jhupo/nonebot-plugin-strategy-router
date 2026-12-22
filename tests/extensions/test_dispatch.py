@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Annotated
 
@@ -58,7 +59,8 @@ async def test_native_delivery_across_providers(backend, make, event, bot):
         )
     )
     try:
-        assert (await r.dispatch(bot, e)).status == "done"
+        assert (await r.dispatch(bot, e)).status == "dispatched"
+        await asyncio.gather(*tuple(r._running_handlers))
         assert (await r.dispatch(bot, e)).status == "duplicate"
         assert len(calls) == len(seen) == 1 and seen[0] is e.message
     finally:
